@@ -303,8 +303,9 @@ describe("saveGeneratedImage inline preview", () => {
   })
 })
 
-// The SVG contract the OpenAI Images API documents: static vector content without scripts, external resources or
-// embedded rasters. Saving through the host, and that a refusal writes nothing, are covered in imagegen.test.ts.
+// Static vector content without scripts or external resources, the contract the OpenAI Images API documents, plus the
+// embedded rasters and Google Fonts imports Gemini's layered SVGs use. Saving through the host, and that a refusal
+// writes nothing, are covered in imagegen.test.ts.
 const NS = 'xmlns="http://www.w3.org/2000/svg"'
 const svg = (body: string, root = `${NS} viewBox="0 0 10 5"`) => Buffer.from(`<svg ${root}>${body}</svg>`)
 
@@ -364,7 +365,7 @@ describe("inspectSvg", () => {
       "viewBox 0 0 10 5",
     ],
   ])("accepts %s and reports its vector geometry", (_name, bytes, geometry) => {
-    expect(inspectSvg(bytes)).toEqual({ ok: true, geometry })
+    expect(inspectSvg(bytes)).toEqual({ ok: true, geometry, embeddedImages: 0, fontImports: 0 })
   })
 
   const invalidUtf8 = Buffer.concat([
@@ -386,7 +387,6 @@ describe("inspectSvg", () => {
     ["an HTML root", Buffer.from('<html xmlns="http://www.w3.org/1999/xhtml"/>'), "its root element is not svg"],
     ["a script", svg("<script>alert(1)</script>"), "it contains a <script> element"],
     ["foreign content", svg("<foreignObject/>"), "it contains a <foreignObject> element"],
-    ["an embedded raster", svg('<image href="data:image/png;base64,AAAA"/>'), "it contains a <image> element"],
     ["a filter image", svg('<filter><feImage href="#a"/></filter>'), "it contains a <feImage> element"],
     ["animation", svg('<rect><animate attributeName="x"/></rect>'), "it contains a <animate> element"],
     ["an XHTML element", svg('<h:script xmlns:h="http://www.w3.org/1999/xhtml"/>'), "outside the SVG namespace"],
@@ -525,5 +525,225 @@ describe("inspectSvg", () => {
     expect(result.ok).toBe(false)
     expect(result.ok ? "" : result.reason).toContain(reason)
     expect(result.ok ? "" : result.reason).not.toMatch(/evil|https:|\.css|\.png/)
+  })
+})
+
+// Gemini's layered SVGs embed raster layers as data URLs and can import Google Fonts. These minimized documents keep
+// the structure of two real responses: a <defs> group holding an <image>, <use> references to it, a filter and text,
+// and the exact two-import style sheet of one of them.
+const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+// The XLink namespace is matched by URI, so an unconventional prefix bound to it counts as xlink:href.
+const XLINK_Q = 'xmlns:q="http://www.w3.org/1999/xlink"'
+const dataUrl = (type: string, bytes: Uint8Array) =>
+  `data:image/${type};base64,${Buffer.from(bytes).toString("base64")}`
+const PNG_URL = dataUrl("png", PNG_BUFFER)
+const JPEG_URL = dataUrl("jpeg", JPEG_BUFFER)
+const WEBP_URL = dataUrl("webp", WEBP_BUFFER)
+const FONT_IMPORTS =
+  "@import url('https://fonts.googleapis.com/css2?family=Jost:wght@700');" +
+  "@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@500');"
+const fontSheet = (sheet: string) => svg(`<style>${sheet}</style><text font-family="Jost, sans-serif">A</text>`)
+const LAYERED_SVG = svg(
+  '<defs><filter id="shadow" filterUnits="userSpaceOnUse" x="-20%" y="-20%" width="140%" height="140%">' +
+    '<feGaussianBlur in="SourceAlpha" stdDeviation="2" result="blur"/></filter>' +
+    `<g id="subject"><image href="${PNG_URL}" x="4" y="2" width="4" height="3"/></g></defs>` +
+    `<g id="layer-background"><image href="${JPEG_URL}" x="0" y="0" width="10" height="5"/></g>` +
+    '<g style="mix-blend-mode: multiply;"><g filter="url(#shadow)"><use href="#subject"/></g></g>' +
+    '<g id="layer-subject"><use href="#subject"/></g>',
+)
+const POSTER_SVG = svg(
+  `<defs><style>${FONT_IMPORTS}</style><g id="subject"><image href="${PNG_URL}" width="10" height="5"/></g></defs>` +
+    `<g id="layer-background"><image href="${JPEG_URL}" width="10" height="5"/></g>` +
+    '<g transform="translate(1, 1) scale(0.8)"><use href="#subject"/></g>' +
+    '<text x="1" y="2" font-family="Jost, sans-serif" font-weight="700" fill="#182E3E">PARIS JAZZ 2026</text>',
+)
+const images = (count: number, href = PNG_URL) => svg(`<image href="${href}"/>`.repeat(count))
+// A PNG header and size followed by `extra` zero bytes, so only the decoded total differs.
+const paddedPngUrl = (extra: number) => dataUrl("png", Buffer.concat([PNG_BUFFER, Buffer.alloc(extra)]))
+
+describe("inspectSvg embedded images and font imports", () => {
+  test.each([
+    ["a layered document with raster layers, a filter and references", LAYERED_SVG, 2, 0],
+    ["a poster with Google Fonts imports, raster layers and text", POSTER_SVG, 2, 2],
+    ["a WebP layer", images(1, WEBP_URL), 1, 0],
+    ["an xlink:href", svg(`<image ${XLINK} xlink:href="${JPEG_URL}"/>`), 1, 0],
+    ["an XLink href under another prefix", svg(`<image ${XLINK_Q} q:href="${JPEG_URL}"/>`), 1, 0],
+    ["matching href and xlink:href", svg(`<image ${XLINK} href="${PNG_URL}" xlink:href="${PNG_URL}"/>`), 1, 0],
+    ["64 images", images(64), 64, 0],
+    ["a layer 8192 pixels wide", images(1, dataUrl("png", solidPng(8192, 1))), 1, 0],
+    ["a layer 8192 pixels tall", images(1, dataUrl("png", solidPng(1, 8192))), 1, 0],
+    [
+      "string, unquoted and double-quoted imports with CSS whitespace, then rules",
+      fontSheet(
+        '\n @import "https://fonts.googleapis.com/css2?family=Inter:wght@400;700&amp;display=swap" ;\t' +
+          "@import\nurl( https://fonts.googleapis.com/css2?family=A+B:ital,wght@1,500 );" +
+          '@import url("https://fonts.googleapis.com/css2");text{font-family:"Inter";fill:url(#g)}',
+      ),
+      0,
+      3,
+    ],
+    ["imports in CDATA", fontSheet(`<![CDATA[${FONT_IMPORTS}]]>`), 0, 2],
+  ])("accepts %s and counts what it allowed", (_name, bytes, embeddedImages, fontImports) => {
+    expect(inspectSvg(bytes)).toMatchObject({ ok: true, embeddedImages, fontImports })
+  })
+
+  const tamperedJpeg = Buffer.from(JPEG_BUFFER)
+  tamperedJpeg[2] = 0
+  const notImage = "not a base64 PNG, JPEG or WebP data URL"
+  const linked = "it links to an external resource or embedded data"
+  test.each([
+    // References an <image> may not hold.
+    ["nested SVG", images(1, dataUrl("svg+xml", SVG_BUFFER)), notImage],
+    ["a GIF", images(1, dataUrl("gif", ANIMATED_GIF_BUFFER)), notImage],
+    ["uppercase DATA:", images(1, PNG_URL.replace("data:", "DATA:")), notImage],
+    ["an uppercase type", images(1, PNG_URL.replace("image/png", "image/PNG")), notImage],
+    ["a media type parameter", images(1, PNG_URL.replace(";base64", ";charset=utf-8;base64")), notImage],
+    ["a space in the payload", images(1, `${PNG_URL.slice(0, 40)} ${PNG_URL.slice(40)}`), notImage],
+    [
+      "a character-reference newline in the payload",
+      images(1, `${PNG_URL.slice(0, 40)}&#10;${PNG_URL.slice(40)}`),
+      notImage,
+    ],
+    ["a leading space", images(1, ` ${PNG_URL}`), notImage],
+    ["a leading character-reference tab", images(1, `&#9;${PNG_URL}`), notImage],
+    ["percent-encoding", images(1, `${PNG_URL.slice(0, 40)}%2B${PNG_URL.slice(41)}`), notImage],
+    ["an empty payload", images(1, "data:image/png;base64,"), notImage],
+    ["padding only", images(1, "data:image/png;base64,===="), notImage],
+    ["a payload without its padding", images(1, PNG_URL.replace(/=+$/, "")), notImage],
+    ["an external URL", images(1, "https://evil.example/a.png"), notImage],
+    ["a same-document fragment", svg('<image href="#a"/><rect id="a"/>'), notImage],
+    [
+      "an external xlink:href beside an embedded href",
+      svg(`<image ${XLINK} href="${PNG_URL}" xlink:href="https://evil.example/a.png"/>`),
+      notImage,
+    ],
+    [
+      "an external XLink href under another prefix beside an embedded href",
+      svg(`<image ${XLINK_Q} href="${PNG_URL}" q:href="https://evil.example/a.png"/>`),
+      notImage,
+    ],
+    [
+      "an external XLink href under another prefix on <use>",
+      svg(`<use ${XLINK_Q} q:href="https://evil.example/a.svg#a"/>`),
+      linked,
+    ],
+    [
+      "an external href beside an embedded xlink:href",
+      svg(`<image ${XLINK} href="https://evil.example/a.png" xlink:href="${PNG_URL}"/>`),
+      notImage,
+    ],
+    ["no reference", svg('<image width="1" height="1"/>'), "without an embedded image"],
+    // Bytes that do not match the declared type or exceed the caps.
+    ["PNG declared over JPEG bytes", images(1, dataUrl("png", JPEG_BUFFER)), "do not match its declared type"],
+    ["JPEG declared over PNG bytes", images(1, dataUrl("jpeg", PNG_BUFFER)), "do not match its declared type"],
+    ["WebP declared over PNG bytes", images(1, dataUrl("webp", PNG_BUFFER)), "do not match its declared type"],
+    ["a broken JPEG signature", images(1, dataUrl("jpeg", tamperedJpeg)), "do not match its declared type"],
+    ["a truncated PNG header", images(1, dataUrl("png", PNG_BUFFER.subarray(0, 18))), "unreadable dimensions"],
+    ["a layer 8193 pixels wide", images(1, dataUrl("png", solidPng(8193, 1))), "wider or taller than 8192 pixels"],
+    ["a layer 8193 pixels tall", images(1, dataUrl("png", solidPng(1, 8193))), "wider or taller than 8192 pixels"],
+    ["65 images", images(65), "it embeds more than 64 images"],
+    // Embedded data on any other element, or in CSS, stays refused.
+    ["embedded data on <use>", svg(`<use href="${PNG_URL}"/>`), linked],
+    ["embedded data on <a>", svg(`<a href="${PNG_URL}"><rect/></a>`), linked],
+    ["embedded data on <pattern>", svg(`<pattern href="${PNG_URL}"/>`), linked],
+    [
+      "embedded data on <feImage>",
+      svg(`<filter><feImage href="${PNG_URL}"/></filter>`),
+      "contains a <feImage> element",
+    ],
+    ["embedded data in CSS url()", svg(`<rect style="fill:url('${PNG_URL}')"/>`), "through url()"],
+    ["an event handler on <image>", svg(`<image href="${PNG_URL}" onload="x()"/>`), "event handler"],
+  ])("refuses %s as embedded image data", (_name, bytes, reason) => {
+    const result = inspectSvg(bytes)
+    expect(result.ok ? "" : result.reason).toContain(reason)
+    expect(result.ok ? "" : result.reason).not.toMatch(/evil|https:|base64,|iVBOR/)
+  })
+
+  // 64 MiB of decoded bytes is the most a document may embed; each image decodes to a valid 1x1 PNG.
+  test("refuses embedded images over 64 MiB in total and accepts exactly 64 MiB", () => {
+    const half = 32 * 1024 * 1024 - PNG_BUFFER.length
+    expect(inspectSvg(svg(`<image href="${paddedPngUrl(half)}"/>`.repeat(2)))).toMatchObject({ embeddedImages: 2 })
+    const over = inspectSvg(svg(`<image href="${paddedPngUrl(half)}"/><image href="${paddedPngUrl(half + 1)}"/>`))
+    expect(over).toEqual({ ok: false, reason: "its embedded images exceed 64 MiB in total" })
+  })
+
+  const fontUrl = "https://fonts.googleapis.com/css2?family=Jost:wght@700"
+  test.each([
+    ["an import from another host", "@import url(https://evil.example/x.css);"],
+    ["an import from a look-alike host", "@import url(https://fonts.googleapis.com.evil.example/css2);"],
+    ["an import over http", "@import url(http://fonts.googleapis.com/css2?family=a);"],
+    ["an import of the css path", "@import url('https://fonts.googleapis.com/css?family=a');"],
+    ["an import with a path after css2", "@import url('https://fonts.googleapis.com/css2/x?family=a');"],
+    ["an import with a fragment", `@import url('${fontUrl}#x');`],
+    ["an import with a quote in its query", `@import url("${fontUrl}'x");`],
+    ["mismatched quotes", `@import url('${fontUrl}");`],
+    ["a media query", `@import url(${fontUrl}) screen;`],
+    ["a media query after a string", `@import "${fontUrl}" screen;`],
+    ["layer()", `@import url('${fontUrl}') layer(base);`],
+    ["supports()", `@import url('${fontUrl}') supports(display: grid);`],
+    ["a missing final semicolon", `${FONT_IMPORTS}@import url('${fontUrl}')`],
+    ["a comment between imports", `@import url('${fontUrl}');/* x */@import url('${fontUrl}');`],
+    ["a comment inside an import", `@import /* x */ url('${fontUrl}');`],
+    ["a comment before the first import", `/* x */@import url('${fontUrl}');`],
+    ["an uppercase @IMPORT", `@IMPORT url('${fontUrl}');`],
+    ["an uppercase URL(", `@import URL('${fontUrl}');`],
+    ["@charset", `@charset "utf-8";@import url('${fontUrl}');`],
+    ["an import after a rule", `text{fill:red}@import url('${fontUrl}');`],
+    ["a no-break space before the import", `\u00a0@import url('${fontUrl}');`],
+    ["@font-face after the imports", `${FONT_IMPORTS}@font-face{font-family:x}`],
+    ["a hidden second at-rule", `${FONT_IMPORTS}text{fill:red}/* */@import url(https://evil.example/x.css);`],
+    ["a backslash after the imports", `${FONT_IMPORTS}text{fill:re\\64}`],
+    ["a backslash in an import", `@import url('${fontUrl}\\');`],
+  ])("refuses a style sheet with %s", (_name, sheet) => {
+    const result = inspectSvg(fontSheet(sheet))
+    expect(result.ok).toBe(false)
+    expect(result.ok ? "" : result.reason).not.toMatch(/evil|https:|Jost|\.css/)
+  })
+
+  test.each([
+    ["url()", `@import url('${fontUrl}');fill:red`, "through url()"],
+    ["a string", `@import '${fontUrl}';fill:red`, "its style attribute has an at-rule"],
+  ])("refuses a Google Fonts import written as %s in a style attribute", (_name, style, reason) => {
+    const result = inspectSvg(svg(`<text style="${style}">A</text>`))
+    expect(result.ok ? "" : result.reason).toContain(reason)
+    expect(result.ok ? "" : result.reason).not.toMatch(/https:|Jost/)
+  })
+
+  // A browser takes a <style> element's own text as its sheet; text inside a child element is not part of it, so a
+  // child could hide a comment delimiter or a quote that would make this check skip a real @import.
+  const evilImport = '@import "https://evil.example/x.css";'
+  const allowedImport = `@import url('${fontUrl}');`
+  test.each([
+    ["an empty element inside a comment", `/*<style/>'*/${evilImport}`],
+    ["a nested style sheet inside a comment", `/*<style>${evilImport}</style>*/`],
+    ["an element whose text holds a quote", `/*<t>*/"</t>'*/${evilImport}`],
+    ["an empty element after an allowed import", `${allowedImport}/*<style/>'*/${evilImport}`],
+    ["an element whose text holds a quote after an allowed import", `${allowedImport}/*<t>*/"</t>'*/${evilImport}`],
+    ["an element in another namespace", `<m:x xmlns:m="urn:x"/>${evilImport}`],
+  ])("refuses a <style> element holding %s", (_name, sheet) => {
+    const result = inspectSvg(svg(`<style>${sheet}</style>`))
+    expect(result.ok).toBe(false)
+    expect(result.ok ? "" : result.reason).toBe("it contains an element inside a <style> element")
+  })
+})
+
+describe("saving an SVG with embedded images and font imports", () => {
+  test("saves the bytes unchanged and says what the document embeds and imports, without provider text", async () => {
+    const saved = await saveGeneratedImage("poster.svg", dir, POSTER_SVG, ["png", "svg"])
+
+    expect(await readFile(saved.savedPath)).toEqual(POSTER_SVG)
+    expect(saved.message).toContain(
+      "The image is SVG, a vector document with viewBox 0 0 10 5 (vector units, not pixels). It embeds 2 raster images as " +
+        "base64 data and imports 2 Google Fonts style sheets: a browser that opens the file directly fetches fonts " +
+        "from Google (fonts.googleapis.com and fonts.gstatic.com).",
+    )
+    expect(saved.message).not.toMatch(/Jost|Poppins|base64,|iVBOR|\/9j/)
+  })
+
+  test("names one embedded image in the singular and no fonts when none are imported", async () => {
+    const saved = await saveGeneratedImage("layer.svg", dir, images(1), ["svg"])
+
+    expect(saved.message).toContain("(vector units, not pixels). It embeds 1 raster image as base64 data.")
+    expect(saved.message).not.toContain("Google")
   })
 })

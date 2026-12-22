@@ -106,6 +106,18 @@ export function readImageDimensions(image: Uint8Array): ImageDimensions {
   return { width, height, orientation }
 }
 
+// What a saved SVG holds beyond vector content, from inspectSvg's counts only, so no provider text reaches a message.
+function describeSvgAllowances({ embeddedImages, fontImports }: { embeddedImages: number; fontImports: number }) {
+  const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`
+  const parts = [
+    embeddedImages ? `embeds ${plural(embeddedImages, "raster image")} as base64 data` : "",
+    fontImports
+      ? `imports ${plural(fontImports, "Google Fonts style sheet")}: a browser that opens the file directly fetches fonts from Google (fonts.googleapis.com and fonts.gstatic.com)`
+      : "",
+  ].filter(Boolean)
+  return parts.length ? `. It ${parts.join(" and ")}` : ""
+}
+
 // Detects the format among those accepted and reads its size. Header inspection is not a full corruption check. A GIF
 // header gives the logical screen size, not proof of animation, and an SVG's viewBox or width and height are vector
 // units, not pixels.
@@ -123,10 +135,13 @@ export async function inspectImage(image: Uint8Array, accepted: readonly OutputF
       const svg = inspectSvg(bytes)
       if (!svg.ok) {
         throw new Error(
-          `the backend returned an SVG this plugin will not save: ${svg.reason}. Only static vector documents without scripts, external resources or embedded rasters are saved`,
+          `the backend returned an SVG this plugin will not save: ${svg.reason}. Only static vector documents without scripts or external resources are saved, except PNG, JPEG or WebP data URL images and Google Fonts imports`,
         )
       }
-      return { format: "svg", description: `SVG, a vector document with ${svg.geometry} (vector units, not pixels)` }
+      return {
+        format: "svg",
+        description: `SVG, a vector document with ${svg.geometry} (vector units, not pixels)${describeSvgAllowances(svg)}`,
+      }
     }
     throw new Error(
       `the backend returned an unsupported image type (${detected ?? "unknown"}); expected ${listFormatNames(accepted)}`,

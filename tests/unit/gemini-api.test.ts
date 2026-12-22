@@ -444,9 +444,10 @@ describe("Gemini API responses", () => {
     expect(await readFile(path.join(dir, "logo-1.png"))).toEqual(PNG_BUFFER)
   })
 
-  test("keeps the PNG preview when the SVG embeds a raster layer, and rejects with an indexed error", async () => {
+  test("keeps the PNG preview when the SVG is refused, and rejects with an indexed error", async () => {
+    // A raster layer whose bytes do not match its declared type is still refused.
     const rasterSvg = Buffer.from(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><image href="data:image/png;base64,${base64(PNG_BUFFER)}" width="8" height="8"/></svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><image href="data:image/png;base64,${base64(JPEG_BUFFER)}" width="8" height="8"/></svg>`,
     )
     stubFetch(() => Response.json(candidate([part(rasterSvg, "image/svg+xml"), part(PNG_BUFFER)])))
 
@@ -457,7 +458,7 @@ describe("Gemini API responses", () => {
     expect(error.message).toContain("Image 1: the backend returned an SVG this plugin will not save")
     expect(error.message).toContain(path.join(dir, "logo.png"))
     expect(error.message).toContain("Google may already have billed this generation.")
-    expect(error.message).not.toContain(base64(PNG_BUFFER))
+    expect(error.message).not.toContain(base64(JPEG_BUFFER))
     expect(await listed()).toEqual(["logo.png"])
   })
 

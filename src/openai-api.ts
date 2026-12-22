@@ -370,7 +370,7 @@ const SVG_BACKGROUND =
   "For an SVG with a clear background, ask in the prompt for no background rectangle or canvas fill. That is a request, not a setting, and the result does not verify it: a provider-reported background does not establish SVG transparency, so render the saved SVG on light and dark backgrounds."
 const SVG_AUTHOR = `For svg, set svg_model only when the project has SVG author selection enabled or the operator names an author; ${SVG_AUTHOR_LOOKUP}. Otherwise omit it.`
 const RESULT_FORMATS =
-  "The result reports pixel dimensions for rasters, the header's frame size for GIF (frames and animation are not checked), and the viewBox or width and height for SVG, in vector units. An SVG is refused unless it is a static vector document without scripts, external resources or embedded rasters."
+  "The result reports pixel dimensions for rasters, the header's frame size for GIF (frames and animation are not checked), and the viewBox or width and height for SVG, in vector units. An SVG is refused unless it is a static vector document without scripts or external resources; embedded PNG, JPEG or WebP data URLs and Google Fonts imports are allowed and reported in the result."
 const EXACT_MODEL = `To use another model, check its exact ID with ${MODELS_TOOL} model set to that ID. A listing shows visibility only. OpenAI decides which requests it accepts.`
 
 export const openaiApiImagegen = {
