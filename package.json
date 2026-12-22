@@ -1,7 +1,7 @@
 {
   "name": "oc-multi-imagegen",
   "version": "4.0.0",
-  "description": "Image generation and editing for OpenCode 2.6.6 with Codex, OpenAI Images API, NanoGPT and OpenCode-connected image models.",
+  "description": "Image generation and editing for OpenCode 2.6.6 with Codex, OpenAI Images API, NanoGPT, Gemini API (Nano Banana 3) and OpenCode-connected image models.",
   "homepage": "https://github.com/imarshallwidjaja/oc-multi-imagegen#readme",
   "repository": {
     "type": "git",

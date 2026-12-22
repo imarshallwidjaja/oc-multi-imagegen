@@ -71,6 +71,20 @@ describe("packaged skill", () => {
     }
   })
 
+  test("teaches prompt-driven layers and upscaling as technique, leaving size tiers to the tools", async () => {
+    const { content } = await loadPackagedSkill()
+
+    for (const cue of [
+      "request layers, cut-outs, maps or vector artwork in the prompt",
+      "count and inspect every saved output",
+      "Correct the image first, then upscale it without a text instruction.",
+      "upscale to an intermediate size first",
+    ]) {
+      expect(content).toContain(cue)
+    }
+    expect(content).not.toMatch(/\b[1248]K\b/)
+  })
+
   test.each([
     ["has no frontmatter", "# Body\n", "no frontmatter"],
     [

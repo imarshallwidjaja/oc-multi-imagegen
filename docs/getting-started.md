@@ -35,7 +35,7 @@ Ask the agent:
 
 > Use Codex to create a wide, hand-painted illustration of a woodland post office at sunset and save it as `images/post-office.png`.
 
-The agent can load the bundled `oc-multi-imagegen` skill, call `imagegen`, inspect the saved image and pass it to `imageedit` as a reference for another image. Both tools have the same role on every provider. They save native PNG, JPEG or WebP bytes, or GIF and SVG from either tool on the OpenAI Images API provider, and adjust the extension to match. Use the returned `out` path for reads and subsequent edits. When a provider returns more than one image, the result also lists every saved file in `outputs` (see [output files](tool-reference.md#output-files)). An SVG result can't be a reference image; a GIF result can be one only on a provider that accepts GIF references, such as `opencode`. The tools also work when the skill isn't available or permitted.
+The agent can load the bundled `oc-multi-imagegen` skill, call `imagegen`, inspect the saved image and pass it to `imageedit` as a reference for another image. Both tools have the same role on every provider. They save native PNG, JPEG or WebP bytes, GIF and SVG from either tool on the OpenAI Images API provider, or SVG on the Gemini API provider, and adjust the extension to match. Use the returned `out` path for reads and subsequent edits. When a provider returns more than one image, the result also lists every saved file in `outputs` (see [output files](tool-reference.md#output-files)). An SVG result can't be a reference image; a GIF result can be one only on a provider that accepts GIF references, such as `opencode`. The tools also work when the skill isn't available or permitted.
 
 For an edit, name the existing file from the result's `out` and the change; the agent sends both to `imageedit`. If the result above is `images/post-office.png`:
 
@@ -45,9 +45,17 @@ OpenCode may ask you to allow the image operation. For restricted agents or prom
 
 ## Other providers
 
-The plugin discovers connections on demand. For the OpenAI Images API or NanoGPT, save a dedicated key with `opencode auth login openai-images` or `opencode auth login nano-gpt-images`. For `opencode`, use the image models of OpenCode's connected providers. See the [provider guide](backends.md).
+The plugin discovers connections on demand. For the OpenAI Images API, NanoGPT or the Gemini API, save a dedicated key in OpenCode:
 
-All four providers are eligible by default. To restrict the choices:
+```sh
+opencode auth login openai-images
+opencode auth login nano-gpt-images
+opencode auth login google-images
+```
+
+`google-images` holds the Gemini API key for the `gemini-api` provider (Nano Banana 3), which requires paid-tier Gemini API access. For `opencode`, use the image models of OpenCode's connected providers; with a `google` connection, OpenCode 2.6.6's catalog lists Nano Banana 3 as `google/gemini-nano-banana-3`, with fewer controls than `gemini-api`. See the [provider guide](backends.md).
+
+All five providers are eligible by default. To restrict the choices:
 
 - **Plugin options** select one provider or several, and apply when OpenCode reloads the plugin:
 
@@ -94,7 +102,7 @@ Version 4.0.0 is a breaking release. Check each item that applies to your setup.
 
 **Provider changes**
 
-- The default now permits all four providers. Review wildcard grants before upgrading. To retain Codex alone, set `"backend": "codex"` in the plugin options. To exclude specific providers from discovery and calls, use `disabledProviders` in [plugin options](backends.md#plugin-options).
+- The default now permits every provider. Review wildcard grants before upgrading. To retain Codex alone, set `"backend": "codex"` in the plugin options. To exclude specific providers from discovery and calls, use `disabledProviders` in [plugin options](backends.md#plugin-options).
 - `imagegen_models({ provider: "codex" })` now shows defaults and limits locally. Codex has no authoritative model list. Its OAuth status remains provisional until a permitted image call checks the sign-in method.
 - In Code Mode, read `providers` and `next` from the [model discovery result](tool-reference.md#model-discovery). Use `{ all: true }` alone to include live lists with permission.
 - Replace provider-specific tool paths with the [shared tool paths](tool-reference.md#tool-paths). Pass `provider` on image calls unless configuration permits exactly one provider. With several providers, `imagegen_models({})` checks connections and `imagegen_models({ provider: "openai-api" })` requests the OpenAI model list.

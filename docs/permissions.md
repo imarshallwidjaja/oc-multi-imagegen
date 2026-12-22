@@ -9,6 +9,7 @@ Image calls, and the model lookups of the OpenAI Images API and the `opencode` p
 | Codex | `imagegen`, `imageedit` | `codex` |
 | OpenAI Images API | `imagegen`, `imageedit`, `imagegen_models` | `openai-api` |
 | NanoGPT | `imagegen`, `imageedit` | `nano-gpt` |
+| Gemini API | `imagegen`, `imageedit` | `gemini-api` |
 | OpenCode | `imagegen`, `imageedit`, `imagegen_models` | `opencode` |
 
 The `opencode` provider's `imagegen` and `imageedit` also need OpenCode's `generate_image` permission; see [OpenCode provider and generate_image](#opencode-provider-and-generate_image).
@@ -36,7 +37,7 @@ This example limits image work to Codex. The plugin option `backend: "codex"` pi
 
 Keep the pin with these rules. Without it the plugin offers every provider, and the deny rule refuses the live lookups of the OpenAI Images API and `opencode` when their connections are available. `imagegen_models({ all: true })` then fails at the first refused lookup. If the server environment already sets `OC_MULTI_IMAGEGEN_BACKEND`, set it to `codex` and leave `options` out: setting both fails the plugin load (see [provider restrictions](backends.md#configuration)).
 
-To use another provider, select it in the pin (`backend` for one provider, `backends` for several) and copy only the actions the agent needs, with `resource` set to that provider ID. For example, add `imagegen_models` on `openai-api` to allow listing without generation. The OpenAI Images API and NanoGPT also need an image key; see [providers](backends.md). For `opencode` image calls also grant [model permission](#opencode-provider-and-generate_image).
+To use another provider, select it in the pin (`backend` for one provider, `backends` for several) and copy only the actions the agent needs, with `resource` set to that provider ID. For example, add `imagegen_models` on `openai-api` to allow listing without generation. The OpenAI Images API, NanoGPT and the Gemini API also need an image key; see [providers](backends.md). For `opencode` image calls also grant [model permission](#opencode-provider-and-generate_image).
 
 The plugin registers all three tools in the `image` namespace (see [tool paths](tool-reference.md#tool-paths)). The permission actions stay the bare tool names (`imagegen`, `imageedit`, `imagegen_models`) on the provider resource.
 
@@ -70,7 +71,7 @@ On the `opencode` provider, `imagegen` and `imageedit` ask for two permissions, 
 1. The plugin's own action, `imagegen` or `imageedit`, on the resource `opencode`.
 2. OpenCode's `generate_image` action, on the exact model reference the call names: `providerID/modelID`, or `providerID/modelID#variant` when the call names a variant. This is the permission OpenCode's built-in `generate_image` tool uses.
 
-Both must be allowed. A denial of either stops the call before references are read. `imagegen_models` asks only for its own `imagegen_models` permission on `opencode`; it doesn't ask for `generate_image`. The Codex, OpenAI Images API and NanoGPT providers don't ask for `generate_image`.
+Both must be allowed. A denial of either stops the call before references are read. `imagegen_models` asks only for its own `imagegen_models` permission on `opencode`; it doesn't ask for `generate_image`. The Codex, OpenAI Images API, NanoGPT and Gemini API providers don't ask for `generate_image`. The `opencode` route to Nano Banana 3 (`google/gemini-nano-banana-3`) does, because it runs through OpenCode's image generation.
 
 This example lets an agent create and edit images with one model and its `hd` variant:
 
@@ -105,7 +106,7 @@ The bundled `oc-multi-imagegen` skill is guidance, not an execution dependency. 
 
 With several providers permitted, `imagegen_models({})` checks connection metadata and environment override presence without a provider permission request. It reveals the connection status of every permitted plugin provider. Use [provider restrictions](backends.md#configuration) to exclude a provider from discovery and calls. This overview never reads credential values or the host model catalog.
 
-With `provider: "codex"` or `"nano-gpt"`, `imagegen_models` answers locally without host access. With a single configured provider, omitting `provider` performs that provider's lookup, including the permission checks below.
+With `provider: "codex"`, `"nano-gpt"` or `"gemini-api"`, `imagegen_models` answers locally without host access or a permission request. With a single configured provider, omitting `provider` performs that provider's lookup, including the permission checks below.
 
 `{ all: true }` checks metadata and requests each applicable live permission separately, so it needs a grant for every live lookup it reaches. A denial or cancellation stops the whole call without a partial result. When you need only one provider, call its lookup with `provider` instead. Local entries and connection metadata are visible whenever the tool is available. Use `disabledProviders` to hide a plugin provider entirely.
 
@@ -115,7 +116,7 @@ On the `opencode` provider, `imagegen_models` asks for its permission, then read
 
 ## Reference URLs
 
-An `images` entry or OpenAI `mask` given as an HTTPS URL is downloaded under the host's `webfetch` permission, the one OpenCode's own webfetch tool uses. The image permission alone doesn't cover it. Each URL, including every redirect target, asks for `webfetch` on that URL before it is fetched, so allow `webfetch` for an agent that passes reference URLs.
+An `images` entry or a `mask` given as an HTTPS URL is downloaded under the host's `webfetch` permission, the one OpenCode's own webfetch tool uses. The image permission alone doesn't cover it. Each URL, including every redirect target, asks for `webfetch` on that URL before it is fetched, so allow `webfetch` for an agent that passes reference URLs.
 
 The request names the URL as the resource. A saved grant covers the URL's origin and the paths below it (`https://example.com` and `https://example.com/*`). An origin that contains `*` saves nothing, so such a grant can't turn into a wildcard rule for other hosts.
 
@@ -123,6 +124,6 @@ A denied URL stops the call before that URL or any later one is fetched.
 
 ## File access
 
-The image permission covers the whole operation, including its output and reference paths. The plugin doesn't ask for separate file-access permissions: `out`, `images` and OpenAI's `mask` accept absolute paths outside the project as well as relative paths.
+The image permission covers the whole operation, including its output and reference paths. The plugin doesn't ask for separate file-access permissions: `out`, `images` and `mask` accept absolute paths outside the project as well as relative paths.
 
-An agent that inspects the result also needs a suitable `read` rule. Scope it to the generated files you intend, allowing PNG, JPEG (`.jpg` and `.jpeg`) and WebP paths when those formats can be returned, and GIF and SVG paths when the OpenAI Images API's `imagegen` or `imageedit` can return them. The output extension can change to match the provider's bytes, and a provider can return several images saved with `-1`, `-2` suffixes, so use the returned `out` and `outputs` paths for reads and subsequent edits. A billed API call asks for no additional billing approval beyond the image permission, so keep image-tool access consistent with the quota you want an agent or subagent to use.
+An agent that inspects the result also needs a suitable `read` rule. Scope it to the generated files you intend, allowing PNG, JPEG (`.jpg` and `.jpeg`) and WebP paths when those formats can be returned, GIF paths when the OpenAI Images API can return them, and SVG paths when the OpenAI Images API or the Gemini API can return them. A Gemini API SVG call also saves a PNG preview. The output extension can change to match the provider's bytes, and a provider can return several images saved with `-1`, `-2` suffixes, so use the returned `out` and `outputs` paths for reads and subsequent edits. A billed API call asks for no additional billing approval beyond the image permission, so keep image-tool access consistent with the quota you want an agent or subagent to use.

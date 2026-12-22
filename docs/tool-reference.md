@@ -8,7 +8,7 @@ The plugin registers three shared tools:
 - `imageedit` changes, restyles or combines existing images. It requires a nonempty `images` list of local paths or HTTPS URLs.
 - `imagegen_models` checks connections or reports provider-specific models and controls.
 
-Pass `provider` (`codex`, `openai-api`, `nano-gpt` or `opencode`) on every image call unless [configuration](backends.md#configuration) permits exactly one. Even if only one connection is active, the plugin requires a choice when several providers are permitted. Each image result reports its actual `out` path. Pass that path to the next `imageedit` call.
+Pass `provider` (`codex`, `openai-api`, `nano-gpt`, `gemini-api` or `opencode`) on every image call unless [configuration](backends.md#configuration) permits exactly one. Even if only one connection is active, the plugin requires a choice when several providers are permitted. Each image result reports its actual `out` path. Pass that path to the next `imageedit` call.
 
 Each image tool rejects an argument it doesn't define before permission is requested, rather than dropping it. An `images` argument passed to `imagegen`, even an empty or `null` one, fails with a message that points to `imageedit`, so a call that names references never generates an image without them.
 
@@ -30,9 +30,9 @@ Use `imagegen_models` to compare models without generating an image:
 
 | Arguments | Result |
 | --- | --- |
-| `{}` with several providers | Current [connection metadata](backends.md), the requested Codex default and the local NanoGPT catalog where permitted. No credential resolution or live lists. |
+| `{}` with several providers | Current [connection metadata](backends.md), the requested Codex default, the local NanoGPT catalog and the local Gemini API model where permitted. No credential resolution or live lists. |
 | `{ all: true }` alone | Index of all permitted providers. Includes live OpenAI image IDs when a dedicated key is configured and OpenCode's enabled image models when the host APIs exist. Each live lookup requires its own [permission](permissions.md#skills-and-model-information). |
-| `{ provider }` or `{}` with one provider | One provider's lookup. Codex and NanoGPT answer locally. OpenAI and OpenCode read live lists. |
+| `{ provider }` or `{}` with one provider | One provider's lookup. Codex, NanoGPT and the Gemini API answer locally. OpenAI and OpenCode read live lists. |
 | `{ provider, model }` | For a matching image ID, the supported tool inputs and examples. Use the base `providerID/modelID` for OpenCode. For Codex pass only `provider: "codex"` because it has no authoritative model list. |
 
 Direct calls return text. In Code Mode the result is an object with `providers` and a `next` hint. Each entry gives the plugin `provider`, `summary`, `status`, `source`, `guidance`, `models` and any `defaultModel`. The index groups operations by model `id`. OpenAI lists visibility only: `operations` describes the plugin's routes for image-family IDs. Other IDs found with `query` or `model` have an empty `operations` list. Check `variants` on OpenCode models and `controls` on NanoGPT models.
@@ -76,7 +76,7 @@ OpenCode 2.6.6 has its own experimental `generate_image` tool, which appears whi
 | --- | --- | --- |
 | Completion | Runs in the background and notifies the session with the saved path later | The call waits until every returned image is saved, then returns the paths |
 | Existing file at the save path | Can be overwritten | Never overwritten: the plugin uses a `-vN` suffix instead |
-| Providers | Image models of connected providers | Codex, the OpenAI Images API, NanoGPT, or connected providers through the `opencode` provider |
+| Providers | Image models of connected providers | Codex, the OpenAI Images API, NanoGPT, the Gemini API, or connected providers through the `opencode` provider |
 | Permission | `generate_image` on the model reference | The tool name on the provider ID; the `opencode` provider also needs `generate_image` |
 
 Use the plugin's tools when the agent must inspect or edit the result in the same turn, or when an existing file must stay intact. The `opencode` provider's [permission rules](permissions.md#opencode-provider-and-generate_image) cover the shared `generate_image` permission.
@@ -180,6 +180,10 @@ The provider's documented guidance marks sizes above 2560x1440 as experimental a
 
 NanoGPT takes `resolution` and, where the model lists it, `aspect_ratio`, rather than `size`. These are optional and model-specific. Use `imagegen_models` to get the accepted values before calling a model.
 
+### Gemini API sizes
+
+The Gemini API takes `resolution` and `aspect_ratio` rather than `size`, which is refused with a hint to use `resolution`. `resolution` is a tier, `1K` (the default), `2K`, `4K` or `8K`, or a custom `WIDTHxHEIGHT`. `aspect_ratio` takes one of 14 ratios. See [Gemini API sizes and output](#gemini-api-sizes-and-output).
+
 ### OpenCode aspect and resolution
 
 The `opencode` provider takes an optional `aspect`, a `WIDTH:HEIGHT` ratio of positive numbers such as `16:9`, and an optional `resolution` such as `1K`, `2K` or `4K`, rather than `size`, which is refused with a hint to use `aspect` and `resolution`. Both are requests passed to the model's provider and are omitted when unset. The result reports the saved file's measured pixel dimensions, which are the only verified size. When the provider reports settings or warnings through OpenCode, the result lists a bounded selection of them separately; see [provider-reported settings and warnings](#provider-reported-settings-and-warnings).
@@ -188,7 +192,7 @@ The `opencode` provider takes an optional `aspect`, a `WIDTH:HEIGHT` ratio of po
 
 Pass references in `imageedit`'s `images` and name each role in the prompt, for example: "Image 1: character design. Image 2: setting and colour palette." Each entry is a local path or an [HTTPS URL](#reference-urls). References are sent in the order given, and their contents are uploaded to the provider.
 
-`imageedit` posts to the editing endpoint on Codex and the OpenAI Images API, sends an edit-model ID with the references on NanoGPT, and passes the references to the selected model on the `opencode` provider. `imagegen` sends no references.
+`imageedit` posts to the editing endpoint on Codex and the OpenAI Images API, sends an edit-model ID with the references on NanoGPT, sends the references inline in one Gemini API request, and passes the references to the selected model on the `opencode` provider. `imagegen` sends no references.
 
 An edit generates a new image guided by the prompt and references. It doesn't guarantee unchanged pixels outside the requested area. Use local image editing or compositing when a region must remain identical.
 
@@ -197,13 +201,14 @@ An edit generates a new image guided by the prompt and references. It doesn't gu
 | Codex | Up to five files detected as images. The plugin applies no type or size rule of its own beyond the URL download limit; the endpoint decides what it accepts. |
 | OpenAI API | Up to 16 PNG, JPEG or WebP files. Each encoded data URL must be at most 20,971,520 characters. |
 | NanoGPT | PNG, JPEG or WebP files. Counts depend on the model; the route limit is 31,457,280 bytes per file, with Seedream and Qwen Image 3 Pro restricted to 10,485,760 bytes. |
+| Gemini API | Up to 14 PNG, JPEG or WebP files. Each encoded data URL must be at most 20,971,520 characters. |
 | OpenCode | Up to 16 PNG, JPEG, WebP or GIF files, each at most 20 MiB. |
 
 FLUX's provider additionally documents references of at least 256 pixels per side and at most 16 megapixels, with downscaling above four megapixels. The plugin doesn't check those pixel constraints locally. OpenAI references are sent as `images[].image_url` data URLs; NanoGPT uses `input_references` and doesn't mix legacy image aliases.
 
 ### Reference URLs
 
-On every provider, an `images` entry, and the OpenAI `mask`, can be an `https://` URL instead of a local path. An agent that passes URLs needs the host's `webfetch` permission; see [permissions](permissions.md#reference-urls).
+On every provider, an `images` entry, and a `mask` on the OpenAI Images API or the Gemini API, can be an `https://` URL instead of a local path. An agent that passes URLs needs the host's `webfetch` permission; see [permissions](permissions.md#reference-urls).
 
 - **Refused before any request:** every scheme other than `https`, including `http:`, `file:` and `data:`; URLs with embedded credentials; `localhost` and `.localhost` hosts; and IP-address hosts. An entry such as `C:\image.png` or `C:image.png` stays a local Windows path. Whether a public hostname resolves to a private address isn't checked.
 - **Permission and redirects:** the plugin follows at most three redirects itself. It validates each hop, the first URL and every redirect target, and asks for `webfetch` permission on it before fetching it. Permission is asked for one URL at a time.
@@ -213,17 +218,26 @@ On every provider, an `images` entry, and the OpenAI `mask`, can be an `https://
 
 ### Inpainting mask
 
-On the OpenAI Images API, `imageedit` takes an optional `mask`: a PNG, by local path or HTTPS URL, applied to `images[0]`. Fully transparent pixels (alpha 0) mark the area to edit. `imagegen` refuses `mask` and points to `imageedit`.
+On the OpenAI Images API and the Gemini API, `imageedit` takes an optional `mask`: a PNG, by local path or HTTPS URL, applied to `images[0]`. The two providers mark the area to edit in opposite ways:
 
-Before any request, the plugin checks that the mask is a PNG that declares alpha (a grayscale-alpha or RGBA colour type, or a `tRNS` chunk), that its data URL fits OpenAI's 20,971,520-character limit, and that its pixel dimensions equal those of `images[0]` after EXIF orientation. Orientations 5 to 8 swap the first image's width and height. The mask is sent as `mask: { image_url }`.
+| Provider | Area to edit | Area to keep | Mask file |
+| --- | --- | --- | --- |
+| OpenAI Images API | Fully transparent pixels (alpha 0) | Opaque pixels | PNG that declares alpha |
+| Gemini API | White pixels (value above 127) | Black pixels | PNG with no transparency at all |
 
-GPT Image masking is guided by the prompt rather than locked to the mask's pixels, so areas outside the mask can still change.
+A mask made for one provider doesn't work on the other. `imagegen` refuses `mask` and points to `imageedit`. On both providers the mask's pixel dimensions must equal those of `images[0]` after EXIF orientation. Orientations 5 to 8 swap the first image's width and height.
+
+On the OpenAI Images API, the plugin checks before any request that the mask is a PNG that declares alpha (a grayscale-alpha or RGBA colour type, or a `tRNS` chunk) and that its data URL fits OpenAI's 20,971,520-character limit. The mask is sent as `mask: { image_url }`. GPT Image masking is guided by the prompt rather than locked to the mask's pixels, so areas outside the mask can still change.
+
+On the Gemini API, the plugin checks before any request that the mask is a PNG with no transparent or semi-transparent pixel and no `tRNS` chunk. It refuses a mask whose alpha it can't measure, such as an interlaced PNG with an alpha channel. A grayscale or RGB PNG without alpha passes. Like each reference, the mask's encoded data URL is limited to 20,971,520 characters. The API also requires at least one white pixel and an opaque `images[0]` between 512x512 and the 2K budget. A masked edit keeps the output at the size of `images[0]`, so the plugin refuses `mask` together with `aspect_ratio`, a custom or 4K or 8K `resolution`, `task: "upscale"` or `output_format: "svg"`. In one direct API request, the area outside a mask changed far less than the same edit without a mask. In one masked edit through the plugin, the sampled mean absolute RGB channel difference (0-255) was 0.11 outside the mask and 21.2 inside it (see [Gemini API live coverage](backends.md#gemini-api-live-coverage)). Still compare the result with the original.
 
 ## Transparent backgrounds
 
 For a raster cut-out on Codex and OpenAI, set `background: "transparent"`. Prompt for one subject, complete edges and room around it; asking for transparency in prose doesn't set the argument.
 
 For raster output, Codex and OpenAI default to `opaque`. OpenAI accepts `transparent` only with PNG or WebP output, so it refuses `transparent` for GIF and SVG; for those it sends `background` only when the call sets it. On NanoGPT, only the supported GPT Image 2.5 Flare pair exposes `background`, with `auto`, `opaque` or `transparent`; no default is injected. For other NanoGPT families, request transparency in the prompt without passing `background`; results vary by model. See the [observed workflow outcomes](backends.md#nanogpt-live-workflow-coverage).
+
+On the Gemini API, `background` takes `auto`, `opaque` or `transparent`, and nothing is sent when it is unset, so the model decides. In direct API requests, cut-out prompts with PNG output and no `background` returned transparent pixels. `transparent` refuses `output_format: "jpeg"` and `"svg"`; with `output_format` unset, a transparent result comes back as PNG.
 
 For an OpenAI SVG with a clear background, omit `background` and ask in the prompt for no background rectangle or canvas fill, in every call including edits and corrections. When a reference has a transparent background, say to keep it unless the operator wants a background. Transparency requested only in the prompt is uncertain.
 
@@ -239,7 +253,13 @@ Still check the image on light and dark backgrounds; a filename, RGBA channel or
 
 ## Output files
 
-The saved file contains the provider's native bytes, without conversion or resizing. Both tools save PNG, JPEG or WebP on every provider; on the OpenAI Images API they also save GIF and SVG. Any other type, including GIF or SVG from any other tool, is refused. The plugin detects the format and reads its size before creating a directory or file:
+The saved file contains the provider's native bytes, without conversion or resizing. Both tools save these formats:
+
+- Codex, NanoGPT and `opencode`: PNG, JPEG or WebP.
+- OpenAI Images API: PNG, JPEG, WebP, GIF or SVG.
+- Gemini API: PNG, JPEG or SVG.
+
+Any other type, including GIF or SVG from a provider not listed for it, is refused. The plugin detects the format and reads its size before creating a directory or file:
 
 - PNG, JPEG and WebP: finite positive pixel dimensions from the image header.
 - GIF: the header's logical screen size, reported as the frame size. The frame count and the animation itself aren't checked.
@@ -247,7 +267,7 @@ The saved file contains the provider's native bytes, without conversion or resiz
 
 Unsupported types and unreadable or invalid sizes fail with a bounded diagnostic that includes the detected type or the SVG refusal reason, never the provider's content. Header inspection doesn't establish that every pixel can be decoded or that the file is free of corruption.
 
-The extension follows the detected bytes: `.png`, `.jpg`, `.webp`, `.gif` or `.svg`. An already matching extension is preserved, including `.jpeg` for JPEG and case variants. A mismatching suffix of a format the tool saves is replaced; a missing or other suffix gets the actual extension appended. For example, JPEG returned for `scene.png` is saved to `scene.jpg`, JPEG returned for `scene.asset` is saved to `scene.asset.jpg`, and from the OpenAI Images API an SVG returned for `logo.png` is saved to `logo.svg`. For a tool that saves only PNG, JPEG or WebP, a `.gif` or `.svg` suffix isn't one of its formats, so PNG returned for `scene.gif` is saved to `scene.gif.png`.
+The extension follows the detected bytes: `.png`, `.jpg`, `.webp`, `.gif` or `.svg`. An already matching extension is preserved, including `.jpeg` for JPEG and case variants. A mismatching suffix of a format the tool saves is replaced; a missing or other suffix gets the actual extension appended. For example, JPEG returned for `scene.png` is saved to `scene.jpg`, JPEG returned for `scene.asset` is saved to `scene.asset.jpg`, and from the OpenAI Images API or the Gemini API an SVG returned for `logo.png` is saved to `logo.svg`. For a provider whose tools save only PNG, JPEG or WebP, a `.gif` or `.svg` suffix isn't one of its formats, so PNG returned for `scene.gif` is saved to `scene.gif.png`.
 
 The plugin creates the output file exclusively, so it never writes into an existing file or follows a symbolic link at the output path. If the format-adjusted target exists, including as a link or as a file a concurrent call created first, it is kept and the first free `-v2`, `-v3`, up to `-v999` suffix is used before the extension; when all of them are taken, the call fails. If writing fails after the file was created, the plugin tries to remove that file; when the removal also fails, the error names the path, where a partial file may remain. This relies on the file system honouring exclusive creation. A reader can see a partly written file while the write is in progress, and a crash during the write can leave one behind.
 
@@ -264,18 +284,18 @@ If any returned image fails its checks or can't be saved, the plugin still tries
 
 ### Provider-reported settings and warnings
 
-On every provider, the result message can add what the provider's response reports about the request. The plugin copies only a bounded selection:
+On Codex, the OpenAI Images API, NanoGPT and `opencode`, the result message can add what the provider's response reports about the request. Gemini API results report only the plugin's own measurements of the saved files. The plugin copies only a bounded selection:
 
 - **Settings:** `size`, `quality`, `background` and output format, shown as `Provider reported: ...`, and only when the value has a known form, such as `1024x1024`, `high`, `transparent` or `png`. No other field of the response is copied.
 - **Warnings:** up to four, each shown as `Provider warning: "..."`. A warning longer than 160 characters, with characters other than letters, digits, spaces and basic punctuation, or with text that looks like a credential or token is replaced by `Provider warning omitted.` Warnings after the fourth are only counted.
 
-On all four providers, a response without images still reports its filtered warnings in the error. Reported settings are the provider's statement; the plugin verifies only the saved file's measured format and size.
+On Codex, the OpenAI Images API, NanoGPT and `opencode`, a response without images still reports its filtered warnings in the error. On the Gemini API it names the block or finish reason; see [Gemini API responses and errors](#gemini-api-responses-and-errors). Reported settings are the provider's statement; the plugin verifies only the saved file's measured format and size.
 
 ### Result shape
 
 The tool returns the structured output `{ out, versioned, message }` and `{ out, versioned }` metadata. `message` is the full report text, so a Code Mode caller receives the report alongside the path and the collision flag. When more than one image was saved, the structured output also has `outputs`: a list of `{ out, versioned }` for every saved image, starting with the first. The metadata has no `outputs` list. `out`, `versioned`, the metadata and the preview always describe the first saved image, and `message` reports every saved file.
 
-`out` is the actual absolute saved path: use it for reads and as the next `imageedit` call's `images` input, rather than assuming the requested path was used. An SVG can't be a reference image on any provider, because the plugin doesn't detect it as an image. The OpenAI Images API and NanoGPT refuse a GIF reference before sending anything. The `opencode` provider accepts GIF references of at most 20 MiB. Codex sends any file detected as an image, including a GIF; whether its edits endpoint accepts a GIF hasn't been established. `versioned` is true only for a collision suffix, not an extension adjustment alone. The message reports the actual format and size (pixels, GIF frame size or SVG vector geometry) and explains extension adjustment and collision versioning separately.
+`out` is the actual absolute saved path: use it for reads and as the next `imageedit` call's `images` input, rather than assuming the requested path was used. An SVG can't be a reference image on any provider, because the plugin doesn't detect it as an image. The OpenAI Images API, NanoGPT and the Gemini API refuse a GIF reference before sending anything. The `opencode` provider accepts GIF references of at most 20 MiB. Codex sends any file detected as an image, including a GIF; whether its edits endpoint accepts a GIF hasn't been established. `versioned` is true only for a collision suffix, not an extension adjustment alone. The message reports the actual format and size (pixels, GIF frame size or SVG vector geometry) and explains extension adjustment and collision versioning separately.
 
 Relative `out` and reference paths follow the calling session's directory, which can differ from the directory that loaded the plugin. Absolute paths are accepted, including outside the project; see [file access](permissions.md#file-access). Paths refer to the file system of the OpenCode server process.
 
@@ -316,6 +336,96 @@ The plugin accepts one or more `data` items, each with either inline `b64_json` 
 A download URL must use HTTPS without embedded credentials. IP literals, `localhost` and `.localhost` names, including trailing-dot variants, are refused. Public hostnames aren't checked for private-address DNS resolution. Downloads carry no API key, follow no redirects, use the call's cancellation signal and are limited to 64 MiB. An uncompressed download must match a valid declared `Content-Length`; compressed responses can have an encoded length different from their decoded body.
 
 Provider HTTP errors include the tool, model, status, bounded error code and message, with the key removed. HTTP 5xx and transport/read failures disclose possible charges. Network diagnostics name the stage without exposing runtime messages, codes, causes, signed URLs or download hosts. A failed download or save doesn't imply the provider refunded a generation.
+
+## Gemini API inputs
+
+Use `provider: "gemini-api"` with the following arguments:
+
+- `imagegen`: required `prompt` and `out`; optional `model`, `aspect_ratio`, `resolution`, `background`, `output_format`, `thinking_level` and `preview`.
+- `imageedit`: the same, with a required list of 1 to 14 `images`, an optional `mask` and an optional `task`.
+- `imagegen_models`: `imagegen_models({ provider: "gemini-api" })` answers locally, without a key or network request. The lookup describes the model, its controls, limits and defaults, and the [excluded capabilities](backends.md#gemini-api-exclusions).
+
+| Argument | Tools | Behavior |
+| --- | --- | --- |
+| `prompt` | Both | Required. Nonempty, except with `task: "upscale"`, where it must be `""` because the API accepts no text with upscaling. |
+| `out` | Both | Destination path. The provider returns PNG, JPEG or SVG; see [output files](#output-files). |
+| `model` | Both | Optional. The only value is `gemini-nano-banana-3`, which is also the default. |
+| `aspect_ratio` | Both | Optional `1:1`, `1:4`, `1:8`, `2:3`, `3:2`, `3:4`, `4:1`, `4:3`, `4:5`, `5:4`, `8:1`, `9:16`, `16:9` or `21:9`. When unset, the model picks the shape, and the picked shape varies; set it when the shape matters. |
+| `resolution` | Both | Optional `1K` (the default), `2K`, `4K`, `8K` or a custom `WIDTHxHEIGHT`. See [Gemini API sizes and output](#gemini-api-sizes-and-output). `size` is refused with a hint to use `resolution`. |
+| `background` | Both | Optional `auto`, `opaque` or `transparent`. Unset sends nothing, and the model decides. |
+| `output_format` | Both | Optional `png`, `jpeg` or `svg`. Unset sends nothing, and the API returns JPEG for opaque images and PNG for transparent ones. |
+| `thinking_level` | Both | Optional `minimal`, `medium` or `high`. Unset uses the API default, `medium`. Thinking tokens can incur charges. |
+| `images` | `imageedit` | Required. 1 to 14 PNG, JPEG or WebP references, local paths or [HTTPS URLs](#reference-urls), sent in order. Each encoded data URL is limited to 20,971,520 characters. |
+| `mask` | `imageedit` | Optional black-and-white PNG for `images[0]`: white marks the area to edit. This is the opposite of the OpenAI Images API's mask. See [inpainting mask](#inpainting-mask). |
+| `task` | `imageedit` | Optional `upscale`. See [Gemini API upscaling](#gemini-api-upscaling). |
+| `preview` | Both | Optional boolean, defaults to `false`. See [inline preview](#inline-preview). |
+
+`imagegen` refuses `images`, `mask` and `task` and points to `imageedit`. Like every provider, the Gemini API rejects unknown arguments with the list the tool accepts.
+
+### Gemini API sizes and output
+
+`resolution` sets the size tier: `1K`, `2K`, `4K` or `8K`. It can also be a custom `WIDTHxHEIGHT` in pixels, sent unchanged. Each number has one to five decimal digits without leading zeros, and the aspect ratio must be between 1:8 and 8:1. A custom size can't be combined with `aspect_ratio`, because the size already sets the shape. Google documents a total area of roughly 512x512 to 2048x2048 for custom sizes; the plugin leaves that check to the API. A direct API request for `1536x864` returned exactly 1536x864. The result reports the saved file's measured dimensions.
+
+`output_format` defaults differ from the OpenAI Images API, which sends `png` unless set. On the Gemini API, an unset `output_format` sends no format, and the API returns JPEG for an opaque image and PNG for a transparent one. Set `output_format: "png"` when every result must be PNG, such as layers that should keep their alpha. `background: "transparent"` refuses `output_format: "jpeg"`.
+
+The plugin's response-size limits for `4K` and `8K` are listed under [Gemini API size limits](backends.md#gemini-api-size-limits).
+
+### Gemini API upscaling
+
+`imageedit` with `task: "upscale"` enlarges every reference to the `resolution` tier and returns one image per reference, in reference order. The results are saved as `out`, `out-1` and so on (see [several returned images](#several-returned-images)).
+
+- `resolution` is required and must be `2K`, `4K` or `8K`.
+- `prompt` must be `""`. The API rejects text with upscaling.
+- Upscaling to `4K` takes at most four references, and upscaling to `8K` exactly one. These are plugin limits.
+- The API needs a reference at the 2K tier or larger for `8K`. Upscale a smaller image to `2K` first, then upscale that result to `8K`.
+
+### Gemini API SVG layering
+
+`output_format: "svg"` asks the API for layered vector artwork. The response holds an SVG followed by a flattened PNG preview, and the plugin saves both: the SVG at `out`, such as `logo.svg`, and the preview as `logo-1.png`. SVG output takes `resolution` `1K` or `2K` and any `aspect_ratio`. It refuses `4K`, `8K` and custom sizes, because the API caps the embedded layers at 2K. It also refuses `background: "transparent"`; for a clear background, ask for it in the prompt as described under [transparent backgrounds](#transparent-backgrounds).
+
+The saved SVG gets the same [SVG checks](#output-files) as OpenAI SVG output, and the plugin doesn't relax them for this provider. In direct API requests, SVG layering behaved differently with and without a reference:
+
+- From a text prompt alone, the SVG embedded raster layers as PNG data URLs in `<image>` elements, and one SVG imported a Google Fonts style sheet with `@import`. The plugin refuses both. It still saves the PNG preview, which then takes the requested path with a `.png` extension. The call fails, and the error lists the saved preview and the SVG's error as `Image 1: ...`.
+- With a reference image passed to `imageedit`, the SVG was pure vector and passed the checks.
+
+For a pure vector SVG, pass a reference image to `imageedit` with `output_format: "svg"`.
+
+### Gemini API layers, cut-outs and maps
+
+Layer decomposition, object segmentation, dense maps such as depth, normals or instance maps, and image-to-SVG vectorization are prompt-driven `imageedit` calls without extra arguments. Several of them return more than one image, which the plugin saves as `out`, `out-1` and so on and lists in `outputs`.
+
+- **Layer decomposition:** ask for the background and each foreground object as separate layers. Leave `background` unset or `auto`, and set `output_format: "png"` so every layer stays PNG. Layer 0 is the opaque, inpainted background. When a decomposition call sets `background: "transparent"`, the warning that layer 0 has no transparent pixels is expected.
+- **Object segmentation:** ask for each distinct object as a separate cut-out, with `background: "transparent"`.
+- **Dense maps:** name the map and its encoding in the prompt.
+- **Vectorization:** pass the image as a reference with `output_format: "svg"`, as described under [Gemini API SVG layering](#gemini-api-svg-layering).
+
+In direct API requests, one decomposition returned five PNG layers and one segmentation returned four PNG cut-outs. Counts depend on the image and prompt.
+
+### Gemini API refused combinations
+
+The plugin refuses these combinations during argument validation, before permission is requested or anything is sent:
+
+| Setting | Refused with |
+| --- | --- |
+| Custom `resolution` (`WIDTHxHEIGHT`) | `aspect_ratio` |
+| `background: "transparent"` | `output_format: "jpeg"` or `"svg"` |
+| `output_format: "svg"` | `resolution` `4K`, `8K` or custom; `mask`; `task: "upscale"` |
+| `mask` | `task: "upscale"`; `output_format: "svg"`; `resolution` `4K`, `8K` or custom; `aspect_ratio` |
+| `task: "upscale"` | Missing `resolution`, `1K` or a custom `resolution`; `aspect_ratio`; `mask`; `output_format: "svg"`; `background`; `thinking_level`; a nonempty `prompt` |
+| `task: "upscale"` with `resolution: "4K"` | More than four `images` |
+| `imageedit` with `resolution: "8K"` | Any call other than `task: "upscale"` with exactly one image |
+| Any call other than `task: "upscale"` | An empty `prompt` |
+
+## Gemini API responses and errors
+
+The plugin reads the first candidate's parts in order. It skips thought parts and parts without image data, such as text, and saves every image part as described under [several returned images](#several-returned-images). It doesn't filter by type, so an image of a type the provider doesn't save fails its save check. In a response with several images, each failure is reported by position, such as `Image 2: ...`. An ordinary save failure in a one-image response omits the position; an abnormal finish adds an indexed failure even then.
+
+- **No image:** when the API blocks the prompt or returns no image, the error starts with `Gemini API returned no image`. It names each reported block or finish reason that has a recognized form, such as `IMAGE_SAFETY`, `IMAGE_PROHIBITED_CONTENT`, `NO_IMAGE` or `SAFETY`, and otherwise reports `an unrecognized blockReason` or `an unrecognized finishReason`. It adds the finish message, cut to 300 characters, when there is one. Nothing is saved.
+- **Images with an abnormal finish:** when the response holds images but finished for a reason other than `STOP`, the valid images are saved and kept, and the call fails with the finish reason as an extra indexed error.
+- **HTTP errors:** the error starts with `Gemini API request failed (HTTP <status>` and adds, when available, the status name and up to 500 characters of message text, with the key removed. For an invalid key, which the API reports as HTTP 400 with the reason `API_KEY_INVALID`, and for HTTP 401 and 403, the error says not to retry because the operator needs to check the Gemini API key. For HTTP 429, it says not to retry because the quota or rate limit needs the operator. When the error body isn't JSON, the error includes its text under the same limits.
+- **Unusable success response:** when an HTTP success response isn't valid JSON, the error says the response is unusable and doesn't quote the body.
+
+Once the request has been sent, a failure to read or save the result says that Google may already have billed the generation. The plugin doesn't retry or fall back to another provider or model.
 
 ## Validation, permissions and cancellation
 

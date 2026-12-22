@@ -9,6 +9,7 @@ Use a plugin `provider` ID from the table. For `opencode`, the separate `model` 
 | `codex` | ChatGPT Codex image service | OpenCode's ChatGPT sign-in for `openai` | `imagegen`, `imageedit` | `imagegen_models`, local defaults and limits |
 | `openai-api` | Official OpenAI Images API | `OC_MULTI_IMAGEGEN_OPENAI_API_KEY`, otherwise saved `openai-images` key | `imagegen`, `imageedit` | `imagegen_models`, a live list of the key's models |
 | `nano-gpt` | NanoGPT normalized image API | `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY`, otherwise saved `nano-gpt-images` key | `imagegen`, `imageedit` | `imagegen_models`, the plugin's curated model table |
+| `gemini-api` | Google Gemini API, Nano Banana 3 | `OC_MULTI_IMAGEGEN_GEMINI_API_KEY`, otherwise saved `google-images` key | `imagegen`, `imageedit` | `imagegen_models`, local model, controls and limits |
 | `opencode` | Image models of OpenCode's connected providers | The model's own provider connection in OpenCode | `imagegen`, `imageedit` | `imagegen_models`, the host's enabled image models |
 
 By default `imagegen_models({})` reads current OpenCode connection metadata for the permitted providers. It checks for the presence of each dedicated environment override first. It never resolves secrets, contacts providers or reads OpenCode's model catalog. A new lookup reflects sign-ins and disconnections. No credentials are needed to load the plugin.
@@ -27,20 +28,21 @@ Each call requests one image. The plugin saves every valid image it receives; se
 
 ## Configuration
 
-All four IDs are permitted by default. To limit access, use either of these restrictions:
+All five IDs are permitted by default. To limit access, use either of these restrictions:
 
 - **`OC_MULTI_IMAGEGEN_BACKEND`** in the environment of the OpenCode server process; see [server environment](#server-environment). It selects one provider. Changing it takes a server restart.
 - **Plugin options**, which select one provider or several; see [plugin options](#plugin-options).
 
 Use one of the two. Setting the variable and selecting providers in plugin options fails the plugin load, so neither is silently ignored and a project's configuration can't override a provider pinned in the server environment.
 
-The plugin reads three environment variables:
+The plugin reads four environment variables:
 
 | Variable | Behavior |
 | --- | --- |
 | `OC_MULTI_IMAGEGEN_BACKEND` | Read once at plugin load. Empty or unknown values fail the load without registering image tools, and the error doesn't repeat the value. |
 | `OC_MULTI_IMAGEGEN_OPENAI_API_KEY` | Image key for `openai-api` only, resolved on each call. |
 | `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY` | Image key for `nano-gpt` only, resolved on each call. |
+| `OC_MULTI_IMAGEGEN_GEMINI_API_KEY` | Image key for `gemini-api` only, resolved on each call. |
 
 API keys always come from these variables or from keys saved in OpenCode, never from plugin options. The plugin reads no `.env` or other configuration file.
 
@@ -48,7 +50,7 @@ API keys always come from these variables or from keys saved in OpenCode, never 
 
 The plugin reads these variables from the OpenCode server process. In OpenCode 2.6.6 that is normally the shared background service. The service is a separate process and doesn't inherit the shell you run `opencode` from, even when that command starts it, so a variable exported in your shell doesn't reach the plugin. Use one of these instead:
 
-- Select providers with [plugin options](#plugin-options) and save API keys in OpenCode, as described under [save a key in OpenCode](#save-a-key-in-opencode) and [NanoGPT](#nanogpt). This needs no environment variable.
+- Select providers with [plugin options](#plugin-options) and save API keys in OpenCode, as described under [save a key in OpenCode](#save-a-key-in-opencode), [NanoGPT](#nanogpt) and [Gemini API](#gemini-api). This needs no environment variable.
 - Set the provider variable on the service with `opencode service set env OC_MULTI_IMAGEGEN_BACKEND openai-api`, then run `opencode service start`. Setting service configuration stops the service, and its next start applies the change.
 - Run a private server with `opencode --standalone`. It starts from your shell and uses that shell's environment.
 - For a server you run under systemd, set the provider variable in the unit, as in the [systemd example](#systemd-example).
@@ -83,7 +85,7 @@ To exclude providers, use `disabledProviders` on its own or alongside either res
 
 Exclusions apply to the plugin's provider IDs only. Disabling `openai-api` removes the dedicated Images API route. It leaves OpenCode's own providers and models unchanged, including any models available through `opencode`. Use [model permissions](permissions.md#opencode-provider-and-generate_image) to restrict those.
 
-`backend` and `backends` are mutually exclusive. Both lists (`backends` and `disabledProviders`) accept only distinct IDs from `codex`, `openai-api`, `nano-gpt` and `opencode`. An empty `disabledProviders` excludes nothing. Empty `backends`, unknown options or IDs, duplicate list entries and exclusions that leave no providers fail the load. Errors identify the option key or position without echoing arbitrary values.
+`backend` and `backends` are mutually exclusive. Both lists (`backends` and `disabledProviders`) accept only distinct IDs from `codex`, `openai-api`, `nano-gpt`, `gemini-api` and `opencode`. An empty `disabledProviders` excludes nothing. Empty `backends`, unknown options or IDs, duplicate list entries and exclusions that leave no providers fail the load. Errors identify the option key or position without echoing arbitrary values.
 
 OpenCode reads the options again whenever it reloads the plugin, so an edit to `opencode.jsonc` applies without restarting the server. The [tool paths](tool-reference.md#tool-paths) stay the same.
 
@@ -98,7 +100,7 @@ Environment=OC_MULTI_IMAGEGEN_BACKEND=openai-api
 
 Save the key in OpenCode with `opencode auth login openai-images`, run as the system user that runs the service. Run `systemctl daemon-reload` and `systemctl restart opencode.service` after changing the unit. For a user unit, use `systemctl --user daemon-reload` and `systemctl --user restart opencode.service`.
 
-For NanoGPT, set `nano-gpt` and save the key with `opencode auth login nano-gpt-images`.
+For NanoGPT, set `nano-gpt` and save the key with `opencode auth login nano-gpt-images`. For the Gemini API, set `gemini-api` and save the key with `opencode auth login google-images`.
 
 ## Codex
 
@@ -212,9 +214,79 @@ An additional `wan2.7-image-pro` generation with `resolution: auto` returned PNG
 
 Local evidence is retained at `/tmp/opencode/nanogpt-both-live-20261102/live/report.json`, with output files, input PNGs, safe request summaries and hashes, plus `visual-review.md` in its parent directory. A separate `preflight/report.json` retains the deliberately failed synthetic transport run. The live run used the source module directly, not either running host adapter or the generated bundle. Mocked provider tests check the exact request body for each of these IDs, and mocked tests of both adapters cover the shared request flow with other NanoGPT models; this sample does not establish live host parity. Actual charges were not measured. No output format was forced on these routes, and JPEG/WebP bytes were saved with matching extensions.
 
+## Gemini API
+
+The `gemini-api` provider sends image calls to Google's Gemini API with the model `gemini-nano-banana-3` (Nano Banana 3). It is the provider for controls that other routes to this model lack: transparent or opaque backgrounds, PNG or JPEG output, binary inpainting masks, upscaling to 2K, 4K or 8K, layered SVG output and thinking level.
+
+Nano Banana 3 requires paid-tier Gemini API access. Image generation can incur charges on the key's account, including for thinking tokens. When saving a result fails, the error warns that Google may already have billed the generation.
+
+### Gemini API key
+
+Select `gemini-api` and save a key with `opencode auth login google-images` or the **Google Gemini API** integration. The plugin also reads `OC_MULTI_IMAGEGEN_GEMINI_API_KEY` from the [server environment](#server-environment).
+
+Environment-over-saved precedence, failure behavior and resolution work as for the [OpenAI image key](#key-precedence). The plugin never reads `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, OpenCode's `google` connection or dotenv files. It sends the key only to `https://generativelanguage.googleapis.com`, in the `x-goog-api-key` header and never in the URL, and removes it from error text.
+
+### Using the OpenCode google connection instead
+
+When OpenCode already has a `google` connection, the [`opencode` provider](#opencode-connected-models) can reach the same model with that connection and no separate image key. Use `provider: "opencode"` with `model: "google/gemini-nano-banana-3"`, or add a variant for the thinking level: `#minimal`, `#medium` or `#high`. This route is inferred from OpenCode 2.6.6's catalog, which lists `google/gemini-nano-banana-3` as an image model with those variants; this guide records no live call through it.
+
+The `opencode` route passes the prompt, references, `aspect`, `resolution` and the variant. It has no background, output format, mask, upscale or SVG layering control. Use `gemini-api` when a call needs one of those. Paid-tier access is required on both routes.
+
+### Gemini API requests
+
+Each call sends one `generateContent` request to `v1beta/models/gemini-nano-banana-3`. The request is never retried, and stopping the call cancels it. Nano Banana 3 sends nothing until the image is finished, which took 58 seconds for an 8K PNG in a direct API request, so the plugin waits up to 15 minutes without response data before it fails the request.
+
+The request asks for images only. It sends only the controls a call sets, so the API applies its defaults to the rest. Both tools control size and shape, background, output format and thinking level; `imageedit` adds 1 to 14 references, a black-and-white inpainting mask and upscaling. [Gemini API inputs](tool-reference.md#gemini-api-inputs) lists each argument with its values and defaults, and the combinations the plugin refuses before a request.
+
+`imagegen_models({ provider: "gemini-api" })` answers locally, without a key, permission request or network request. The lookup describes the model, its controls, limits and defaults, and the [excluded capabilities](#gemini-api-exclusions).
+
+### Gemini API size limits
+
+The plugin limits the largest edits, because the API returns every image in one JSON response: an 8K PNG measured 116 MB, or 155 MB as base64. These are plugin limits, not API limits:
+
+- `imagegen` accepts `resolution: "8K"`, which returns one image.
+- `imageedit` accepts `resolution: "8K"` only with `task: "upscale"` and exactly one reference.
+- `task: "upscale"` to `4K` takes at most four references.
+- Other raster edits without a mask accept up to `4K`.
+
+Masked edits and SVG output accept only `1K` or `2K`, because a masked edit keeps the size of its base image and the API caps SVG layers at 2K.
+
+The API adds its own limits. An 8K upscale needs a reference at the 2K tier or larger, so upscale smaller images to 2K first. A masked edit needs an opaque base image between 512x512 and the 2K budget, and a mask with at least one white pixel. The API rejects these requests with an error before generating.
+
+### Gemini API exclusions
+
+The plugin leaves out these Gemini API capabilities:
+
+| Capability | Reason |
+| --- | --- |
+| Google Search and Image Search grounding | The Gemini API Terms require grounded results to be displayed with their Search Suggestions to the end user who sent the prompt. A tool that saves files and returns paths can't display them. |
+| Multi-turn editing, thought signatures and the Interactions API | Each call is one stateless request. Pass the previous result to `imageedit` to continue. |
+| Batch API | Batch jobs finish asynchronously. The image tools wait for and save the result in the same call. |
+| Several candidates per request | The API rejects `candidateCount` above 1 for this model with "Multiple candidates is not enabled". |
+| Video input | References are still PNG, JPEG or WebP images. |
+| Thought text and other text output | The plugin saves images only and skips thought and text parts. |
+| `512` size | The API rejects it for this model. |
+| Other Gemini image models | `model` accepts only `gemini-nano-banana-3`. |
+
+### Gemini API live coverage
+
+On 2026-12-22, a smoke run called the `gemini-api` tools through the plugin's shared `tool.run` flow with a real key. Each case ran once:
+
+| Case | Observed result |
+| --- | --- |
+| Transparent PNG generation | PNG 1024x1024, 73% of pixels transparent. |
+| `output_format` unset, `out` ending in `.png` | The API returned JPEG; the plugin saved it with the extension adjusted to `.jpg`. |
+| Masked edit | The area outside the mask stayed nearly unchanged: a sampled mean absolute RGB channel difference (0-255) of 0.11 outside the mask and 21.2 inside it. |
+| Upscale of two references to `2K` | Two images, 2688x1512 and 2048x2048, saved in reference order. |
+| SVG from a reference image | A pure vector SVG (`fox.svg`) and its PNG preview (`fox-1.png`). |
+| Layer decomposition | Five PNG layers. |
+| Invalid key | `Gemini API request failed (HTTP 400 INVALID_ARGUMENT): API key not valid...`, ending with `Do not retry; the operator needs to check the Gemini API key.` |
+
+One run per case shows that the path works; it does not establish how often a prompt succeeds. Observations this guide describes as direct API requests come from requests sent to the API without the plugin.
+
 ## OpenCode connected models
 
-The `opencode` provider generates through the image models of the providers connected in OpenCode, using the host's `ctx.experimental.generate.image` and listing models with `ctx.model.list({ types: ["image"] })`. If either API is missing, default discovery still works. Explicitly selecting `opencode` through `backend`, `backends` or the server variable requires both APIs at load. OpenCode signs each request with the model's provider connection, and the prompt and references go to that provider.
+The `opencode` provider generates through the image models of the providers connected in OpenCode, using the host's `ctx.experimental.generate.image` and listing models with `ctx.model.list({ types: ["image"] })`. If either API is missing, default discovery still works. Explicitly selecting `opencode` through `backend`, `backends` or the server variable requires both APIs at load. OpenCode signs each request with the model's provider connection, and the prompt and references go to that provider. [Using the OpenCode google connection instead](#using-the-opencode-google-connection-instead) shows this route for Nano Banana 3.
 
 - **`imagegen_models`** asks for the `imagegen_models` permission on the `opencode` resource, then lists the enabled image models as `providerID/modelID` with their display name, their variants and `edit: yes` or `edit: no` for whether the model accepts input images. In Code Mode the same fact is in each model's `operations`: a model that accepts input images has `operations` that includes `"edit"`. `query` filters by words that must all appear in the reference or name, ignoring case; `model` checks one exact `providerID/modelID`. Nothing is cached.
 - **`imagegen`** and **`imageedit`** require `model` as `providerID/modelID` or `providerID/modelID#variant`. The provider ID ends at the first `/`, so a model ID can hold further slashes, as in `openrouter/black-forest-labs/flux-2-pro#hd`. Before generating, the plugin checks the host's catalog: the model must be an enabled image model, a named variant must exist, and an `imageedit` model must accept input images.
@@ -234,7 +306,7 @@ OpenCode 2.6.6 also offers a built-in, experimental `generate_image` tool. The `
 
 ## Compatibility and recorded coverage
 
-Version 4.0.0 supports OpenCode 2.6.6 only. It is built against the type definitions of `@opencode/plugin` 2.6.6 and checked with mocked unit tests against a fake host. This guide records no live run of version 4.0.0. For OpenCode 1 and earlier OpenCode 2 releases, use `oc-multi-imagegen@3.0.0`.
+Version 4.0.0 supports OpenCode 2.6.6 only. It is built against the type definitions of `@opencode/plugin` 2.6.6 and checked with mocked unit tests against a fake host. This guide records no live run of version 4.0.0. The `gemini-api` provider is likewise checked with mocked unit tests only. Its request and response shapes, timings, sizes and refusals come from direct Gemini API requests recorded on 2026-12-22 UTC, which didn't run the plugin. For OpenCode 1 and earlier OpenCode 2 releases, use `oc-multi-imagegen@3.0.0`.
 
 Path resolution and the server-side file system are unchanged from 3.0.0. Relative paths follow the calling session's directory, and the plugin reads references from and writes results to the file system of the OpenCode server process. This guide makes no claim about remote or hosted OpenCode servers.
 
@@ -259,4 +331,4 @@ On 2026-11-08 UTC, a scoped real-agent verification of source `657763cc` exercis
 
 Prompts and reference images go to the active provider. Calls may consume ChatGPT quota or API credit. The plugin doesn't probe key scope or model availability on its own; on the OpenAI Images API an agent can list the key's models with `imagegen_models`. Credentials are resolved per call after permission and are never written, activated or refreshed by the plugin.
 
-This is an unofficial integration, not an OpenAI or OpenCode product. The MIT license covers the software, not provider access or service terms.
+This is an unofficial integration, not an OpenAI, Google or OpenCode product. The MIT license covers the software, not provider access or service terms.

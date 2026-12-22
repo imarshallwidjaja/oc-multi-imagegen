@@ -13,6 +13,7 @@ Tool descriptions and schemas define each provider's arguments, formats, default
 - Image calls can cost money or quota. Respect the chosen provider, model, image count and budget, including corrections. Ask before exceeding that scope.
 - The plugin checks image permissions on the requested provider. For generation and editing on `opencode` it also checks `generate_image` on the exact model and variant. The built-in tool uses that same model permission. Leave each permission decision to the host and operator.
 - An "OpenAI image API key" means the plugin's `openai-api` provider, not Codex or the host's `generate_image`.
+- A "Gemini API key" for images means the plugin's `gemini-api` provider. OpenCode's own `google` connection reaches Nano Banana 3 only through the `opencode` provider, with fewer controls.
 - Take tool paths from the host's tool list or Code Mode search, never from memory.
 - Prefer plugin tools for precise controls, immediate chaining or collision-safe saves. The built-in `generate_image` runs in the background and may overwrite files. Follow its own instructions and wait for its completion notice. The workflow below applies to the plugin.
 
@@ -32,7 +33,7 @@ Tool descriptions and schemas define each provider's arguments, formats, default
 
 ## Medium and format
 
-- Charts, diagrams, exact layouts and graphics to recolour or edit later belong in hand-written SVG, code or an icon set. Use model SVG output, where a tool lists it, for a simple scalable icon, logo or illustration. Prompt it like a flat vector illustration: one clear silhouette, flat shapes, few named colours, no photographic texture and no small text. The result is new vector artwork, not an exact trace of any reference.
+- Charts, diagrams, exact layouts and graphics to recolour or edit later belong in hand-written SVG, code or an icon set. Use model SVG output, where a tool lists it, for a simple scalable icon, logo or illustration. Prompt it like a flat vector illustration: one clear silhouette, flat shapes, few named colours, no photographic texture and no small text. The result is new vector artwork, not an exact trace of any reference. Gemini API SVG layering is most reliable from a reference image: from text alone it often embeds raster layers that the plugin refuses, keeping only the PNG preview.
 - Generate rasters for photos, illustrations, textures and concepts.
 - For a short GIF, where a tool lists it, describe one subject and one simple cyclic motion, such as a sway, blink or pulse, that returns to its first pose. Keep the camera and background still. All frames share one pixel budget, so prefer fewer frames or a smaller frame size to more of both.
 - Deliver the requested format; convert only on request.
@@ -53,7 +54,7 @@ The author's tokens are billed separately from the reference image; include that
 `imagegen` takes text only; `imageedit` needs references. Before an edit, correction or sibling, check that both the input and the output fit:
 
 1. Check edit support, reference count, file sizes and types. Use PNG, JPEG or WebP within the tool limits. SVG cannot be a reference. The `opencode` provider accepts GIF input; Codex acceptance is uncertain.
-2. Check the requested output separately. GIF input does not imply GIF output. The OpenAI Images API `imagegen` and `imageedit` both offer GIF and SVG output; `imageedit` takes still PNG, JPEG or WebP references for them, and a GIF takes no mask. Other providers return rasters only.
+2. Check the requested output separately. GIF input does not imply GIF output. The OpenAI Images API `imagegen` and `imageedit` both offer GIF and SVG output; `imageedit` takes still PNG, JPEG or WebP references for them, and a GIF takes no mask. The Gemini API offers SVG from both tools. Other providers return rasters only.
 
 When either fails, such as an SVG reference or a GIF from a raster-only provider, explain the conflict and ask. Offer authorized local work in code, or a text-only `imagegen` call where it supports the format and the operator accepts losing the reference. Never silently drop a required reference or change provider or format.
 
@@ -61,8 +62,21 @@ When either fails, such as an SVG reference or a GIF from a raster-only provider
 - References and masks go to the provider. Confirm that uploads of private files to that provider are authorized.
 - References are sent in order. Label each by position and role: "Image 1: approved style; copy its colours and shadows. Image 2: layout at true size; match positions." Say what to borrow and what to leave out.
 - Pass geometry as a picture (rendered layout, crop, sketch); dimensions in words come out approximate. For exact positions, spacing or small text, render the layout in code first.
-- A `mask`, where supported (OpenAI Images API `imageedit`), is a PNG the size of Image 1 after EXIF orientation: alpha 0 over the region to change, opaque elsewhere. Describe the whole result in the prompt.
+- A `mask`, where supported (`imageedit` on the OpenAI Images API or the Gemini API), is a PNG the size of Image 1 after EXIF orientation. Mask polarity differs by provider, so never reuse a mask across them:
+  - OpenAI Images API: alpha 0 over the region to change, opaque elsewhere.
+  - Gemini API: fully opaque black and white, white over the region to change, black elsewhere, no transparency anywhere.
+- Describe the whole result in the prompt, mask or not.
 - An edit regenerates the whole image, mask or not. When a region must stay pixel-identical or keeps failing, edit or composite locally when authorized, and record the patch.
+
+## Layers, cut-outs, maps and upscaling
+
+Where the tool lists them (the Gemini API `imageedit`), request layers, cut-outs, maps or vector artwork in the prompt, with the image as the reference. Most return several files: count and inspect every saved output.
+
+- Layer decomposition: "Decompose Image 1 into separate layers: the background and each foreground object." Ask for PNG output so every layer keeps its alpha. The first layer is the inpainted background and is meant to be opaque, so an opaque PNG warning on it is not a failed cut-out; check the object layers for transparency.
+- Object segmentation: "Return each distinct object in Image 1 as a separate cut-out." Ask for a transparent background. Check each cut-out's edges and that no object is missing or merged.
+- Dense maps (depth, surface normals, instance masks): ask for one map, name its encoding, such as "grayscale depth map, near is white, far is black", and say to keep Image 1's framing so the map aligns. Check the alignment against the original.
+- Vectorization: pass the image as the reference and ask for layered vector artwork with SVG output. Render the SVG and compare it with the reference.
+- Upscaling enlarges an image and does not fix its content. Correct the image first, then upscale it without a text instruction. Check the tool's input requirements for the target size; when the image is too small for it, upscale to an intermediate size first and check that result. Confirm the target size before spending.
 
 ## Prompt
 
@@ -81,7 +95,7 @@ Use a control only where the tool lists it for the chosen model and operation. E
 
 ## Transparency
 
-1. Confirm the exact model, operation and output format support transparency. The OpenAI Images API needs PNG or WebP output; prefer PNG. Codex has no `output_format`. For SVG output, follow SVG backgrounds below.
+1. Confirm the exact model, operation and output format support transparency. The OpenAI Images API needs PNG or WebP output; prefer PNG. The Gemini API needs PNG or an unset output format. Codex has no `output_format`. For SVG output, follow SVG backgrounds below.
 2. Set `background: "transparent"` on each compatible call, including corrections; prose does not set it. Ask for one subject with clear margin.
 3. If the model lacks that control, omit it even when the tool exposes the field. Prompt-only transparency is uncertain. If transparency is required, explain the limitation and ask before spending.
 4. An opaque PNG warning means the cut-out failed. Silence proves nothing. Read measured PNG alpha and check pixels yourself for unmeasured PNGs or WebP, whose header flag is insufficient. Inspect each result on light and dark backgrounds, including after edits.
