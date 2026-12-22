@@ -42,6 +42,16 @@ describe("packaged skill", () => {
     expect(Bun.YAML.parse(yaml)).toEqual({ name: skill.name, description: skill.description })
   })
 
+  test("teaches the SVG author choice and GIF and SVG output from both OpenAI tools", async () => {
+    const { content } = await loadPackagedSkill()
+
+    for (const cue of ["svgAuthor", "`recommended`", "never from memory or the web", "billed separately"]) {
+      expect(content).toContain(cue)
+    }
+    expect(content).toContain("The OpenAI Images API `imagegen` and `imageedit` both offer GIF and SVG output")
+    expect(content).not.toMatch(/Only the OpenAI Images API `imagegen` offers/)
+  })
+
   test.each([
     ["has no frontmatter", "# Body\n", "no frontmatter"],
     [

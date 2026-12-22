@@ -13,7 +13,7 @@ Use your OpenCode ChatGPT sign-in for Codex, connect an OpenAI Images API or Nan
 - **Illustrations from a prompt:** scene art, website imagery, textures and visual concepts.
 - **Variations from references:** change the weather, restyle an image or combine several images in one request. References can be local files or HTTPS URLs, and the OpenAI Images API also takes an inpainting mask.
 - **Transparent assets:** request a character or object cut-out for an avatar, sticker or illustrated icon. Results depend on the model; inspect the returned alpha.
-- **Vector logos and short animations:** with an OpenAI Images API key, ask for a static SVG logo or icon, or a short looping GIF.
+- **Vector logos and short animations:** with an OpenAI Images API key, ask for a static SVG logo or icon, or a short looping GIF, from a text prompt or guided by still reference images.
 - **Images your agent can keep working with:** each result is a local file with the provider's original bytes and a matching extension: PNG, JPEG or WebP, or GIF and SVG from the OpenAI Images API. The call waits until the file is saved and never overwrites an existing file. Use the returned path to inspect the file or use it in your project. A PNG, JPEG or WebP result can also be the reference image for another call. An SVG result cannot, and a GIF result can only on a provider that accepts GIF references (see [output files](docs/tool-reference.md#output-files)). An agent can also ask for an inline preview of the saved image.
 
 ## From a prompt to a finished asset
@@ -68,7 +68,7 @@ Your agent can [look up one model](docs/tool-reference.md#model-discovery) for i
 | Provider ID | Use it with | Controls | Model discovery |
 | --- | --- | --- | --- |
 | `codex` | Your OpenCode ChatGPT sign-in | Seven size presets | Local defaults and limits. Model and quality overrides are unverified |
-| `openai-api` | A dedicated OpenAI Images API key | Native pixel sizes, SVG or GIF output from `imagegen`, an inpainting mask for `imageedit`, and `complexity` and `output_compression` on both | Lists the key's models live |
+| `openai-api` | A dedicated OpenAI Images API key | Native pixel sizes, SVG or GIF output from both tools, an inpainting mask for `imageedit`, and `complexity` and `output_compression` on both | Lists the key's models live |
 | `nano-gpt` | A dedicated NanoGPT API key | A curated choice of models, each with its own controls | Describes the curated models locally |
 | `opencode` | An image model from a provider connected in OpenCode | Aspect ratio and resolution | Lists OpenCode's enabled image models |
 

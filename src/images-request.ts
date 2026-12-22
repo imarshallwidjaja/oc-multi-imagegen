@@ -9,6 +9,9 @@ type ImagesRequest = {
   signal: AbortSignal
   // Removed from an error body before it is reported.
   secret: string
+  // Plugin-authored advice appended to a failure, chosen from the complete redacted body before it is cut short. It
+  // must not quote the body.
+  adviseOnFailure?: (body: string) => string | undefined
 }
 
 const MAX_ERROR_DETAIL = 500
@@ -26,7 +29,10 @@ export async function postImagesRequest(request: ImagesRequest): Promise<Provide
     const body = await res.text().catch(() => "")
     request.signal.throwIfAborted()
     const detail = request.secret ? body.replaceAll(request.secret, "[redacted]") : body
-    throw new Error(`${request.label} images request failed: ${res.status} ${detail.slice(0, MAX_ERROR_DETAIL)}`)
+    const advice = request.adviseOnFailure?.(detail)
+    throw new Error(
+      `${request.label} images request failed: ${res.status} ${detail.slice(0, MAX_ERROR_DETAIL)}${advice ? `\n${advice}` : ""}`,
+    )
   }
   const text = await res.text()
   request.signal.throwIfAborted()

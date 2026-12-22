@@ -280,17 +280,25 @@ describe("inspectImage alpha summary", () => {
     // 200 pixels: one transparent, the rest opaque. 0.5% must not read as 0%, and 99.5% must not read as 100%.
     const rows = [Array.from({ length: 200 }, (_, x) => [5, 5, 5, x === 7 ? 0 : 255]).flat()]
     expect(await describePng(encode(200, rows, 8, 6, 1))).toBe(
-      "PNG, 200x1 pixels, alpha: <1% transparent, 0% semi-transparent, >99% opaque",
+      "PNG, 200x1 pixels, alpha: <1% transparent, 0% semi-transparent, >99% fully opaque (maximum alpha)",
     )
     expect(await describePng(encode(3, RGBA_ROWS, 8, 6, 4))).toBe(
-      "PNG, 3x3 pixels, alpha: 33% transparent, 33% semi-transparent, 33% opaque",
+      "PNG, 3x3 pixels, alpha: 33% transparent, 33% semi-transparent, 33% fully opaque (maximum alpha)",
+    )
+  })
+
+  test("counts a near-opaque pixel as semi-transparent, not fully opaque", async () => {
+    // Alpha 254 looks solid but is one step below the maximum.
+    const nearOpaque = encode(2, [[1, 2, 3, 254, 4, 5, 6, 254]], 8, 6, 0)
+    expect(await describePng(nearOpaque)).toBe(
+      "PNG, 2x1 pixels, alpha: 0% transparent, 100% semi-transparent, 0% fully opaque (maximum alpha)",
     )
   })
 
   test("describes an opaque alpha channel, a missing channel and an unmeasured one", async () => {
     const opaque = encode(2, [[1, 2, 3, 255, 4, 5, 6, 255]], 8, 6, 0)
     expect(await describePng(opaque)).toBe(
-      "PNG, 2x1 pixels, alpha channel present but 100% opaque (0 transparent pixels)",
+      "PNG, 2x1 pixels, alpha channel present but 100% fully opaque (0 transparent pixels)",
     )
     expect(await describePng(asset("forest-post-office.png"))).toBe("PNG, 1672x941 pixels, no alpha channel")
     const interlaced = png(ihdr(1, 1, 8, 6, 1), deflateSync(Buffer.from([0, 1, 2, 3, 0])))

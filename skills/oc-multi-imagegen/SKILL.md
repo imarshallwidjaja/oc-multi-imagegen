@@ -32,18 +32,30 @@ Tool descriptions and schemas define each provider's arguments, formats, default
 
 ## Medium and format
 
-- Charts, diagrams, exact layouts and graphics to recolour or edit later belong in hand-written SVG, code or an icon set. Use `imagegen` SVG output, where listed, for a simple scalable icon or logo with flat shapes and few colours. Set an SVG author model only when the operator names one or the API demands one.
-- Generate rasters for photos, illustrations, textures and concepts. For a short GIF where `imagegen` lists it, describe the subject, the motion and how the loop returns to its first frame.
+- Charts, diagrams, exact layouts and graphics to recolour or edit later belong in hand-written SVG, code or an icon set. Use model SVG output, where a tool lists it, for a simple scalable icon, logo or illustration. Prompt it like a flat vector illustration: one clear silhouette, flat shapes, few named colours, no photographic texture and no small text. The result is new vector artwork, not an exact trace of any reference.
+- Generate rasters for photos, illustrations, textures and concepts.
+- For a short GIF, where a tool lists it, describe one subject and one simple cyclic motion, such as a sway, blink or pulse, that returns to its first pose. Keep the camera and background still. All frames share one pixel budget, so prefer fewer frames or a smaller frame size to more of both.
 - Deliver the requested format; convert only on request.
+
+### SVG author
+
+Some projects need an SVG author model in `svg_model`; others must omit it. Take it from the operator or tool output, never from memory or the web:
+
+1. Set `svg_model` only when the operator names an author, or the project is known to have SVG author selection enabled: the operator says so, or the API rejected an SVG request with an error that names `svg.model`. Otherwise omit it and `svg_reasoning_effort`.
+2. Use the author the operator names.
+3. When selection is enabled and the operator leaves the choice to you, read `svgAuthor` from the provider's `imagegen_models` answer before spending (in Code Mode, `providers[].svgAuthor`, also in `{ all: true }`): use `recommended`, or the first of `alternatives` when the operator rules it out.
+4. When `recommended` is `null`, no preferred author is listed: ask the operator for an author ID instead of picking one.
+
+The author's tokens are billed separately from the reference image; include that in the cost you report. A listed author is a candidate, not proof of access.
 
 ## References, masks and edit preflight
 
 `imagegen` takes text only; `imageedit` needs references. Before an edit, correction or sibling, check that both the input and the output fit:
 
 1. Check edit support, reference count, file sizes and types. Use PNG, JPEG or WebP within the tool limits. SVG cannot be a reference. The `opencode` provider accepts GIF input; Codex acceptance is uncertain.
-2. Check the requested output separately. GIF input does not imply GIF output. Only the OpenAI Images API `imagegen` offers GIF and SVG output, without references.
+2. Check the requested output separately. GIF input does not imply GIF output. The OpenAI Images API `imagegen` and `imageedit` both offer GIF and SVG output; `imageedit` takes still PNG, JPEG or WebP references for them, and a GIF takes no mask. Other providers return rasters only.
 
-When either fails, such as a photo-guided SVG or animated GIF, explain the conflict and ask. Offer authorized local work in code, or a text-only `imagegen` call where it supports the format and the operator accepts losing the reference. Never silently drop a required reference or change provider or format.
+When either fails, such as an SVG reference or a GIF from a raster-only provider, explain the conflict and ask. Offer authorized local work in code, or a text-only `imagegen` call where it supports the format and the operator accepts losing the reference. Never silently drop a required reference or change provider or format.
 
 - Use local paths for files already on disk. Pass HTTPS references and masks directly without downloading them first. The plugin checks `webfetch` for each URL and redirect.
 - References and masks go to the provider. Confirm that uploads of private files to that provider are authorized.
@@ -80,14 +92,15 @@ Use a control only where the tool lists it for the chosen model and operation. E
 - Each call requests one image; there is no count argument. Run independent approved calls in parallel. A dependent call, such as an anchor's sibling, waits until that file is saved and checked, and uses the actual returned path you selected; a failure stops its dependents.
 - A call can save several images; count them before planning more. Read every path: each `outputs[].out` when present (it includes the primary), else `out`. Never derive a name; extensions follow the returned format, extras get numbered suffixes, collisions `-vN`.
 - Set `preview: true` for a primary image you want to see; omit it for batches. It attaches only when eligible; no attachment is normal.
-- Where permitted, open every file at full size, cropping dense regions: check quoted strings, colour roles, forbidden content and unrequested changes. Render an SVG to check it; its viewBox is in vector units. For a GIF, check the frames change and the loop closes; the reported size is one frame's. Describe only files you have seen.
+- Where permitted, open every file at full size, cropping dense regions: check quoted strings, colour roles, forbidden content and unrequested changes. Render an SVG to check it; its viewBox is in vector units. For a GIF, check the frames change and compare the last frame with the first for a jump at the loop; the reported size is one frame's. Describe only files you have seen.
+- Measured PNG alpha counts only the maximum value as fully opaque. A subject at alpha 254 looks solid but reports as semi-transparent.
 - Read every warning. Keep apart what you requested, what the provider reported (a bounded selection), what the plugin measured (format, size, alpha) and what you saw.
 
 ## Correct
 
 For an authorized correction that passes both edit checks, pass the result to `imageedit` as Image 1: "Reproduce Image 1 faithfully: same layout, scale, colours and text. Apply only these corrections: 1. ... 2. ..." Name regions and exact values. Batch all fixes into one round, since each regeneration can change unmentioned things, and compare with the previous version.
 
-For a GIF or SVG, where text-only generation is compatible and authorized, make a new `imagegen` call in the same format: reuse the prompt, say what to keep and list each correction. Otherwise explain and ask.
+An SVG result cannot be Image 1, and the OpenAI Images API refuses a GIF reference. To correct either, where authorized, make a new call in the same format: `imageedit` with the original still references, or `imagegen` from text. Reuse the prompt, say what to keep and list each correction. Otherwise explain and ask.
 
 ## Consistent sets
 

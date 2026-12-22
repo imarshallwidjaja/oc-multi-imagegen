@@ -91,7 +91,7 @@ Earlier releases ran Codex and OpenAI Images API reference edits through `imageg
 
 That `imagegen` call now fails before permission is requested. Send these arguments to `imageedit` and add the provider, for example `"provider": "codex"`.
 
-There is no alias. A permission configuration that allows only `imagegen` also needs `imageedit`; see [permissions](permissions.md). On the OpenAI Images API, GIF and SVG output stay with `imagegen`.
+There is no alias. A permission configuration that allows only `imagegen` also needs `imageedit`; see [permissions](permissions.md).
 
 ## Codex and OpenAI arguments
 
@@ -99,38 +99,58 @@ There is no alias. A permission configuration that allows only `imagegen` also n
 | --- | --- | --- |
 | `prompt` | Both | For `imagegen`, a description of the new image. For `imageedit`, the change to make, with each reference's role. |
 | `out` | Both | Destination path, relative to the calling session's project directory unless absolute. |
-| `size` | Both | Required. A Codex preset or native OpenAI `WIDTHxHEIGHT`, as described below. |
+| `size` | Both | Required. A Codex preset or native OpenAI `WIDTHxHEIGHT`, as described below. OpenAI GIF output also takes `auto`. |
 | `images` | `imageedit` | Required references: local paths, resolved like `out`, or [HTTPS URLs](#reference-urls). One to five on Codex, one to 16 on the OpenAI Images API. |
-| `mask` | `imageedit`, OpenAI Images API only | Optional PNG [inpainting mask](#inpainting-mask) for `images[0]`. `imagegen` refuses it. |
+| `mask` | `imageedit`, OpenAI Images API only | Optional PNG [inpainting mask](#inpainting-mask) for `images[0]`. `imagegen` refuses it, and GIF output can't use it. |
 | `background` | Both | Optional `opaque` or `transparent`; defaults to `opaque`. On the OpenAI Images API, `transparent` needs PNG or WebP output. |
-| `model`, `quality` | Both | Optional strings passed through. [Provider defaults and confidence](backends.md#codex) differ. |
-| `output_format` | Both, OpenAI Images API only | `png` (default), `jpeg` or `webp`; `imagegen` also takes `gif` and `svg`. See [OpenAI output formats](#openai-output-formats). |
-| `frame_count`, `frame_duration_ms` | `imagegen`, OpenAI Images API only | With `output_format: "gif"`. |
-| `svg_model` | `imagegen`, OpenAI Images API only | With `output_format: "svg"`. |
+| `model`, `quality` | Both | Optional strings passed through. [Provider defaults and confidence](backends.md#codex) differ. OpenAI documents quality `auto` (the default), `low`, `medium` and `high`, plus `xhigh` and `max` for GPT Image 2.5 and 2.6 Sunburst and Flare. |
+| `output_format` | Both, OpenAI Images API only | `png` (default), `jpeg`, `webp`, `gif` or `svg`. See [OpenAI output formats](#openai-output-formats). |
+| `frame_count`, `frame_duration_ms` | Both, OpenAI Images API only | With `output_format: "gif"`. |
+| `svg_model`, `svg_reasoning_effort` | Both, OpenAI Images API only | With `output_format: "svg"`; `svg_reasoning_effort` also needs `svg_model`. See [SVG author](#svg-author). |
 | `complexity` | Both, OpenAI Images API only | Optional `low`, `medium` or `high`. Accepted only with model `gpt-image-2.6-sunburst` (the default) or `gpt-image-2.6-flare`, and sent only when set. |
 | `output_compression` | Both, OpenAI Images API only | Optional whole number from 0 to 100. Accepted only with `output_format` `jpeg` or `webp`, and sent only when set. |
 | `preview` | Both | Optional boolean, defaults to `false`. See [inline preview](#inline-preview). |
 
-There is no image-count argument, and Codex has no output-format argument. Each call asks for one image and saves every valid image the provider returns as a native file: PNG, JPEG or WebP, or from the OpenAI Images API's `imagegen` also GIF or SVG (see [output files](#output-files)). Unknown arguments, including `n`, are rejected with the list the tool accepts. A `complexity` with another model, or an `output_compression` with another format, is rejected before permission is requested.
+There is no image-count argument, and Codex has no output-format argument. Each call asks for one image and saves every valid image the provider returns as a native file: PNG, JPEG or WebP, or from the OpenAI Images API also GIF or SVG (see [output files](#output-files)). Unknown arguments, including `n`, are rejected with the list the tool accepts. A `complexity` with another model, or an `output_compression` with another format, is rejected before permission is requested.
 
 ## OpenAI output formats
 
-`output_format` is sent on every OpenAI request, `png` unless set. With PNG, JPEG and WebP the background defaults to `opaque`, and `transparent` needs PNG or WebP.
+`output_format` is sent on every OpenAI request, `png` unless set. Both `imagegen` and `imageedit` take every format and its controls, with the same rules. With PNG, JPEG and WebP the background defaults to `opaque`, `transparent` needs PNG or WebP, and the request carries `stream: false`. GIF and SVG requests send no `stream` field and no background unless one is set, and only `opaque` is accepted for them. Every request asks for one image.
 
-`gif` and `svg` come from the generations endpoint only, so only `imagegen` accepts them. `imageedit` rejects either format, and the GIF and SVG controls, before permission is requested. Neither format sends a background unless one is set, and only `opaque` is accepted for them.
+`imageedit` takes the same still PNG, JPEG or WebP references for GIF and SVG output as for rasters. References can guide a GIF's subject and motion or an SVG's subject and style; the SVG is new vector artwork, not an exact trace of a reference. An SVG or GIF file still can't be a reference. A `mask` works with SVG output but not with GIF, and `imageedit` rejects a mask with `output_format: "gif"` before permission is requested.
 
 | Format | Controls | What comes back |
 | --- | --- | --- |
-| `gif` | `frame_count` (whole number, 2 to 16) and `frame_duration_ms` (whole number, 20 to 2000), each optional and sent only when set. `size` is the size of each frame. | A finished animated GIF. |
-| `svg` | `svg_model`, sent as `svg: { model }` only when set. `quality` controls the reference image the API renders before an author model draws the vectors. | A UTF-8 SVG document. |
+| `gif` | `frame_count` (whole number, 2 to 16) and `frame_duration_ms` (whole number, 20 to 2000), each optional and sent only when set. `size` is the size of each frame, or `auto` to let the API choose a frame size within the model's limits. | A finished animated GIF. |
+| `svg` | `svg_model`, sent as `svg: { model }` only when set, and `svg_reasoning_effort`, sent as `svg.reasoning.effort` only when set together with `svg_model`. `quality` and `complexity` control the reference image the API renders before the author model draws the vectors. | A UTF-8 SVG document. |
 
-The GIF limits are this tool's limits. OpenAI's guide gives 2 to 64 frames and 20 to 2000 ms; its API reference gives 2 to 16 frames and a much larger maximum delay. The tool accepts the range both share, which is not a proven provider maximum. All frames together must fit the model's limits: when the API rejects a GIF request, reduce `size` or `frame_count`. In a run on 2026-11-05, four 1024x1024 frames were rejected with "No supported sheet fits 4 GIF frames at size '1024x1024'. ... The longest edge must be less than or equal to 3840." and four 768x768 frames succeeded.
+`size: "auto"` is accepted only with GIF output; every other format needs `WIDTHxHEIGHT`. `output_compression` is refused with GIF and SVG.
 
-Some accounts have SVG author selection enabled and must name the author in `svg_model`; others must omit it. Which applies to a key is only known from the API's answer. An account that requires an author answers a request without `svg_model` with 400 "SVG generation requires 'svg.model'." The plugin never chooses an author model and never retries with one. Agents are told to set `svg_model` only when the operator names a model or the API asks for one; `imagegen_models` with `query` can list candidate IDs, which are not evidence of SVG support.
+OpenAI documents 2 to 16 frames and 20 to 2000 ms per frame, with defaults of 9 frames and 200 ms. Its API reference caps the encoded delay far higher, so 2000 ms is this tool's limit rather than a proven provider maximum. All frames together must fit the model's limits: when the API rejects a GIF request, reduce `size` or `frame_count`. In a run on 2026-11-05, four 1024x1024 frames were rejected with "No supported sheet fits 4 GIF frames at size '1024x1024'. ... The longest edge must be less than or equal to 3840." and four 768x768 frames succeeded.
+
+For a loop, prompt one subject with a simple cyclic motion that returns to its first pose, and check the transition from the last frame back to the first. A real 4-frame GIF at 768x768 and 150 ms per frame showed a visible jump at that seam.
+
+### SVG author
+
+The API makes an SVG in two steps: the image model renders a reference image, then an author model writes the vectors. A project with SVG author selection enabled must name the author in `svg_model`; other projects must omit it, and the plugin then sends no `svg` object. Which case applies to a key is only known from the API's answer. A project that requires an author answers a request without `svg_model` with 400 "SVG generation requires 'svg.model'." The author's tokens are billed at the author model's rate, separately from the reference image.
+
+`imagegen_models({ provider: "openai-api" })` reports `svgAuthor` in its structured output and its text, on every lookup and in the `{ all: true }` index. It is chosen from the same `GET /v1/models` list, before any filter, by exact ID in this order: `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`. `svgAuthor.recommended` is the first of those the key lists, `alternatives` lists the rest in order, and `guidance` says when to set `svg_model`: when the operator names an author, or when the project is known to have author selection enabled. The operator's author comes first; when the operator leaves the choice to the agent, the agent uses `recommended`. The guidance also states that the author's tokens are billed separately. When none of the three is listed, `recommended` is `null` and the guidance adds that the agent asks the operator for an author ID. A listed ID is not proof that the key can author SVG with it, and the lookup is never run automatically.
+
+`svg_reasoning_effort` takes `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Which levels an author accepts depends on the author model; omitted, the author's default applies.
+
+When OpenAI rejects an SVG request, the plugin reads the rejected field from the error's `param`. A `param` that starts with `svg.reasoning` or `svg.` decides alone, and a `param` naming any other field gets no SVG advice. When `param` is `svg` or missing, the error text decides: text that names `svg.reasoning` means the reasoning effort, and text that names `svg.model` means the author. A bare `svg` param with neither name also means the author. A missing `param` with neither name gets no advice.
+
+The advice follows the status and the bounded, key-redacted body:
+
+- Author rejected without `svg_model`: set it from `svgAuthor.recommended` or the operator's choice.
+- Author rejected with `svg_model`: omit it when the project has no author selection, or choose another author. The advice does not repeat the rejected ID.
+- Reasoning effort rejected: omit or change `svg_reasoning_effort`.
+
+The plugin never chooses an author itself and never retries.
 
 ## OpenAI model discovery
 
-`imagegen_models({ provider: "openai-api" })` accepts either `query` or `model` as an optional filter. Without filters it lists the key's `gpt-image-*` and `chatgpt-image-*` IDs with their creation date, owner and any shutdown date, and marks the default model, which both image tools send when `model` is omitted. `query` searches every ID the key lists with words that must all appear. `model` checks one exact ID. [Model discovery](backends.md#model-discovery) covers permission, request and failure behavior.
+`imagegen_models({ provider: "openai-api" })` accepts either `query` or `model` as an optional filter. Without filters it lists the key's `gpt-image-*` and `chatgpt-image-*` IDs with their creation date, owner and any shutdown date, and marks the default model, which both image tools send when `model` is omitted. `query` searches every ID the key lists with words that must all appear. `model` checks one exact ID. Every answer also reports the [SVG author](#svg-author). [Model discovery](backends.md#model-discovery) covers permission, request and failure behavior.
 
 ## Sizes
 
@@ -205,15 +225,17 @@ For Codex and OpenAI, set `background: "transparent"` for a cut-out. Prompt for 
 
 Codex and OpenAI default to `opaque`. OpenAI accepts `transparent` only with PNG or WebP output. On NanoGPT, only the supported GPT Image 2.5 Flare pair exposes `background`, with `auto`, `opaque` or `transparent`; no default is injected. For other NanoGPT families, request transparency in the prompt without passing `background`; results vary by model. See the [observed workflow outcomes](backends.md#nanogpt-live-workflow-coverage).
 
-The plugin doesn't modify alpha. For a saved PNG, the result reports the shares of transparent, semi-transparent and opaque pixels when it can decode the alpha channel, and says the alpha was not measured, with the reason, when it can't (for example tRNS transparency or an interlaced file). For a saved WebP, a simple lossy file has no alpha channel; for an extended or lossless file, the result reports only the alpha flag in the WebP header and doesn't measure pixels.
+The plugin doesn't modify alpha. For a saved PNG, the result reports the shares of transparent, semi-transparent and fully opaque pixels when it can decode the alpha channel, and says the alpha was not measured, with the reason, when it can't (for example tRNS transparency or an interlaced file). For a saved WebP, a simple lossy file has no alpha channel; for an extended or lossless file, the result reports only the alpha flag in the WebP header and doesn't measure pixels.
 
-When a call sets `background: "transparent"` and the saved PNG is confirmed opaque, because it has no alpha channel or its alpha channel measures 100% opaque, the result includes a warning that the PNG has no transparent pixels. A PNG whose alpha wasn't measured, such as an interlaced file or one with `tRNS` transparency, gets no warning, and neither does a WebP.
+Fully opaque means exactly the maximum alpha value. A pixel one step below it, such as alpha 254 in an 8-bit PNG, counts as semi-transparent, so a subject that looks solid can report 0% fully opaque.
+
+When a call sets `background: "transparent"` and the saved PNG is confirmed opaque, because it has no alpha channel or its alpha channel measures 100% fully opaque, the result includes a warning that the PNG has no transparent pixels. A PNG whose alpha wasn't measured, such as an interlaced file or one with `tRNS` transparency, gets no warning, and neither does a WebP.
 
 Still check the image on light and dark backgrounds; a filename, RGBA channel or visible checkerboard does not prove transparency. Recorded Codex transparency includes soft edges and partially transparent subject pixels; in a direct-request study, many subject pixels were at alpha 252-253 rather than 255. Post-process when you need a fully opaque subject or hard matte. The [walkthrough](examples.md#transparency-check) records the example icon's actual alpha behavior.
 
 ## Output files
 
-The saved file contains the provider's native bytes, without conversion or resizing. `imageedit` on every provider, and `imagegen` on Codex, NanoGPT and `opencode`, save PNG, JPEG or WebP; the OpenAI Images API's `imagegen` also saves GIF and SVG. Any other type, including GIF or SVG from any other tool, is refused. The plugin detects the format and reads its size before creating a directory or file:
+The saved file contains the provider's native bytes, without conversion or resizing. Both tools save PNG, JPEG or WebP on every provider; on the OpenAI Images API they also save GIF and SVG. Any other type, including GIF or SVG from any other tool, is refused. The plugin detects the format and reads its size before creating a directory or file:
 
 - PNG, JPEG and WebP: finite positive pixel dimensions from the image header.
 - GIF: the header's logical screen size, reported as the frame size. The frame count and the animation itself aren't checked.
@@ -221,7 +243,7 @@ The saved file contains the provider's native bytes, without conversion or resiz
 
 Unsupported types and unreadable or invalid sizes fail with a bounded diagnostic that includes the detected type or the SVG refusal reason, never the provider's content. Header inspection doesn't establish that every pixel can be decoded or that the file is free of corruption.
 
-The extension follows the detected bytes: `.png`, `.jpg`, `.webp`, `.gif` or `.svg`. An already matching extension is preserved, including `.jpeg` for JPEG and case variants. A mismatching suffix of a format the tool saves is replaced; a missing or other suffix gets the actual extension appended. For example, JPEG returned for `scene.png` is saved to `scene.jpg`, JPEG returned for `scene.asset` is saved to `scene.asset.jpg`, and from the OpenAI Images API's `imagegen` an SVG returned for `logo.png` is saved to `logo.svg`. For a tool that saves only PNG, JPEG or WebP, a `.gif` or `.svg` suffix isn't one of its formats, so PNG returned for `scene.gif` is saved to `scene.gif.png`.
+The extension follows the detected bytes: `.png`, `.jpg`, `.webp`, `.gif` or `.svg`. An already matching extension is preserved, including `.jpeg` for JPEG and case variants. A mismatching suffix of a format the tool saves is replaced; a missing or other suffix gets the actual extension appended. For example, JPEG returned for `scene.png` is saved to `scene.jpg`, JPEG returned for `scene.asset` is saved to `scene.asset.jpg`, and from the OpenAI Images API an SVG returned for `logo.png` is saved to `logo.svg`. For a tool that saves only PNG, JPEG or WebP, a `.gif` or `.svg` suffix isn't one of its formats, so PNG returned for `scene.gif` is saved to `scene.gif.png`.
 
 The plugin creates the output file exclusively, so it never writes into an existing file or follows a symbolic link at the output path. If the format-adjusted target exists, including as a link or as a file a concurrent call created first, it is kept and the first free `-v2`, `-v3`, up to `-v999` suffix is used before the extension; when all of them are taken, the call fails. If writing fails after the file was created, the plugin tries to remove that file; when the removal also fails, the error names the path, where a partial file may remain. This relies on the file system honouring exclusive creation. A reader can see a partly written file while the write is in progress, and a crash during the write can leave one behind.
 

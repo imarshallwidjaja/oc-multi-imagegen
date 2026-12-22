@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { Model, ModelAnswer } from "./models"
+import { describeSvgAuthor, type Model, type ModelAnswer, type SvgAuthor } from "./models"
 import { IMAGEEDIT_TOOL, IMAGEGEN_TOOL } from "./schema"
 
 // The model list of the OpenAI API. It reports only each model's id, created, object, owned_by and shutdown_date: no
@@ -110,6 +110,17 @@ function listLines(models: readonly ListedModel[], defaultModel: string): string
   return lines
 }
 
+// The SVG authors this plugin recommends for svg_model, in order, matched exactly against the key's whole list before
+// any filter. The list carries no capability flag, so a listed ID is a candidate, not proof of SVG authoring access.
+const SVG_AUTHOR_PREFERENCE = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"]
+const SVG_AUTHOR_USE = `Set svg_model with output_format svg only when the operator names an author or the project is known to have SVG author selection enabled (the API then rejects an SVG request without svg.model); otherwise omit it. Use the author the operator names; when selection is enabled and the operator leaves the choice to you, use the recommended author. svg_reasoning_effort is optional and needs svg_model. The author's tokens are billed separately from the reference image. A listed ID is not proof that this key can author SVG with it.`
+const SVG_AUTHOR_NONE = `None of ${SVG_AUTHOR_PREFERENCE.join(", ")} is listed for this key, so there is no recommended author: when selection is enabled and the operator has not named an author, ask the operator for an author ID. Do not guess an ID.`
+
+function svgAuthorFor(models: readonly ListedModel[]): SvgAuthor {
+  const [recommended = null, ...alternatives] = SVG_AUTHOR_PREFERENCE.filter((id) => models.some((m) => m.id === id))
+  return { recommended, alternatives, guidance: recommended ? SVG_AUTHOR_USE : `${SVG_AUTHOR_USE} ${SVG_AUTHOR_NONE}` }
+}
+
 const NOT_CAPABILITIES =
   "GET /v1/models reports only each ID, creation date, owner and shutdown date, so a listed model is not proof that it supports SVG, GIF, a size or any other feature; those are known only when a request succeeds."
 const PASSTHROUGH = `${IMAGEGEN_TOOL} and ${IMAGEEDIT_TOOL} send any model ID unchanged, listed or not, and the API decides whether the key can use it.`
@@ -127,11 +138,14 @@ export async function lookUpOpenAiModels(
   )
   const total = `${models.length} model ID${models.length === 1 ? "" : "s"}`
   const images = models.filter((model) => IMAGE_FAMILY.test(model.id))
+  // Every answer carries the SVG author choice from the whole list, whatever the filter matched.
+  const svgAuthor = svgAuthorFor(models)
   const answer = (matches: ListedModel[], lines: string[]): ModelAnswer => ({
     defaultModel,
     guidance: `${NOT_CAPABILITIES} ${PASSTHROUGH} Only gpt-image-* and chatgpt-image-* IDs show tool operations.`,
     models: matches.map((m): Model => ({ ...m, operations: IMAGE_FAMILY.test(m.id) ? ["generate", "edit"] : [] })),
-    content: lines.join("\n"),
+    svgAuthor,
+    content: [...lines, describeSvgAuthor(svgAuthor)].join("\n"),
   })
   if (args.model) {
     const found = models.find((model) => model.id === args.model)

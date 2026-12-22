@@ -260,13 +260,29 @@ describe("shared image providers", () => {
       if (tool.name === "imagegen_models") {
         expect(schema.required ?? []).toEqual([])
         expect(Object.keys(fields).sort()).toEqual(["all", "family", "model", "operation", "provider", "query"])
-        expect(z.toJSONSchema(tool.output).properties?.providers).toMatchObject({ type: "array" })
+        const output = z.toJSONSchema(tool.output) as unknown as {
+          properties: { providers: { type: string; items: { properties: Record<string, unknown> } } }
+        }
+        expect(output.properties.providers).toMatchObject({ type: "array" })
+        // Code Mode sees the SVG author choice as typed fields.
+        expect(output.properties.providers.items.properties.svgAuthor).toMatchObject({
+          type: "object",
+          required: ["recommended", "alternatives", "guidance"],
+          properties: {
+            recommended: { type: ["string", "null"] },
+            alternatives: { type: "array", items: { type: "string" } },
+            guidance: { type: "string" },
+          },
+        })
         continue
       }
       const edit = tool.name === "imageedit"
       expect(schema.required?.sort()).toEqual([...(edit ? ["images"] : []), "out", "prompt", "provider"])
-      expect(fields).toHaveProperty(edit ? "mask" : "frame_count")
-      expect(fields).not.toHaveProperty(edit ? "frame_count" : "mask")
+      expect(fields).toHaveProperty("frame_count")
+      expect(fields).toHaveProperty("svg_model")
+      expect(fields).toHaveProperty("svg_reasoning_effort")
+      if (edit) expect(fields).toHaveProperty("mask")
+      else expect(fields).not.toHaveProperty("mask")
       for (const name of ["complexity", "output_compression", "aspect_ratio", "aspect", "resolution", "seed"]) {
         expect(fields).toHaveProperty(name)
       }
@@ -283,6 +299,11 @@ describe("shared image providers", () => {
     ["imagegen", { ...base, provider: "openai-api", frame_count: 3 }, "frame_count"],
     ["imagegen", { ...base, provider: "nano-gpt", model: "nano-banana-pro" }, "size"],
     ["imageedit", { ...args, images: ["ref.png"], mask: "mask.png" }, "mask"],
+    [
+      "imageedit",
+      { ...base, provider: "openai-api", images: ["ref.png"], output_format: "gif", mask: "mask.png" },
+      "mask",
+    ],
     ["imagegen_models", { query: "cat" }, "provider"],
     ["imagegen_models", { all: true, provider: "codex" }, "all"],
     ["imagegen_models", { all: true, query: "cat" }, "all"],

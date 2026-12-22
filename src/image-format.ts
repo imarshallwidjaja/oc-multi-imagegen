@@ -75,9 +75,11 @@ function describePngAlpha(alpha: PngAlpha): string {
       return `alpha not measured (${alpha.reason})`
     case "measured": {
       const { totalPixels, transparentPixels, semiTransparentPixels, opaquePixels } = alpha
-      if (opaquePixels === totalPixels) return "alpha channel present but 100% opaque (0 transparent pixels)"
+      if (opaquePixels === totalPixels) return "alpha channel present but 100% fully opaque (0 transparent pixels)"
       const share = (count: number, label: string) => `${percent(count, totalPixels)} ${label}`
-      return `alpha: ${share(transparentPixels, "transparent")}, ${share(semiTransparentPixels, "semi-transparent")}, ${share(opaquePixels, "opaque")}`
+      // Fully opaque means exactly the maximum alpha, so a near-opaque subject such as alpha 254 counts as
+      // semi-transparent.
+      return `alpha: ${share(transparentPixels, "transparent")}, ${share(semiTransparentPixels, "semi-transparent")}, ${share(opaquePixels, "fully opaque (maximum alpha)")}`
     }
   }
 }

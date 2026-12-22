@@ -46,6 +46,20 @@ const statusText = {
 }
 export type ConnectionStatus = Exclude<keyof typeof statusText, "listed" | "local_only">
 
+// For a provider whose image tools take svg_model: the preferred SVG author IDs found in the provider's own model list.
+const svgAuthor = z
+  .object({
+    recommended: z
+      .string()
+      .nullable()
+      .describe(
+        "The first preferred SVG author ID the provider lists, to pass as svg_model; null when none is listed.",
+      ),
+    alternatives: z.array(z.string()).describe("The other preferred SVG author IDs the provider lists, in order."),
+    guidance: z.string().describe("When to set svg_model, and what to do when no preferred author is listed."),
+  })
+  .describe("SVG author choice for svg_model. A listed ID is not proof that it can author SVG for this account.")
+
 const provider = z.object({
   provider: z.string().describe("Pass this plugin provider ID to imagegen or imageedit."),
   summary: z.string(),
@@ -57,6 +71,7 @@ const provider = z.object({
   defaultModel: z.string().optional(),
   models: z.array(model),
   details: z.array(detail).optional().describe("Tool inputs for an exact model lookup or Codex defaults."),
+  svgAuthor: svgAuthor.optional(),
 })
 
 export const modelsResultSchema = z.object({
@@ -67,7 +82,18 @@ export const modelsResultSchema = z.object({
 export type Model = z.infer<typeof model>
 export type ModelDetail = z.infer<typeof detail>
 export type Catalog = z.infer<typeof provider>
-export type ModelAnswer = Pick<Catalog, "models" | "guidance" | "defaultModel" | "details"> & { content: string }
+export type SvgAuthor = z.infer<typeof svgAuthor>
+export type ModelAnswer = Pick<Catalog, "models" | "guidance" | "defaultModel" | "details" | "svgAuthor"> & {
+  content: string
+}
+
+// The text form of svgAuthor, shared by a provider lookup and the index.
+export function describeSvgAuthor({ recommended, alternatives, guidance }: SvgAuthor): string {
+  const choice = recommended
+    ? `recommended ${recommended}${alternatives.length ? `; alternatives in order: ${alternatives.join(", ")}` : ""}`
+    : "no preferred author listed"
+  return `SVG author (svg_model): ${choice}. ${guidance}`
+}
 
 // Use the actual tool fields, including enum, range, description and optionality. Provider modules narrow
 // these for a particular model when their runtime checks impose additional constraints.
@@ -164,6 +190,7 @@ export function catalogResult(providers: Catalog[], all: boolean) {
     const { provider, models, source, status } = entry
     lines.push(`${provider}: ${statusText[status]}. ${entry.summary}. ${MODELS_TOOL}({ provider: "${provider}" })`)
     lines.push(`${source} (${models.length}): ${entry.guidance}`)
+    if (entry.svgAuthor) lines.push(describeSvgAuthor(entry.svgAuthor))
     for (const m of models.slice(0, 50)) {
       const variants = m.variants?.length ? `; variants: ${m.variants.join(", ")}` : ""
       const controls = m.controls?.length ? `; ${m.controls.join(", ")}` : ""

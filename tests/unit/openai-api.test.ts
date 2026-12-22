@@ -174,46 +174,74 @@ describe("OpenAI Images API backend request", () => {
     ])
   })
 
-  test.each([
-    ["jpeg", {}, { output_format: "jpeg", background: "opaque" }],
-    ["webp", { background: "transparent" }, { output_format: "webp", background: "transparent" }],
+  // Rasters keep stream: false and the opaque default; GIF and SVG send neither unless a background is set.
+  const formatCases = [
+    ["jpeg", {}, { output_format: "jpeg", background: "opaque", stream: false }],
+    ["webp", { background: "transparent" }, { output_format: "webp", background: "transparent", stream: false }],
     [
       "gif",
       { frame_count: 4, frame_duration_ms: 120 },
       { output_format: "gif", frame_count: 4, frame_duration_ms: 120 },
     ],
     ["gif", { background: "opaque" }, { output_format: "gif", background: "opaque" }],
+    ["gif", { size: "auto" }, { output_format: "gif", size: "auto" }],
     ["svg", { svg_model: "author-model" }, { output_format: "svg", svg: { model: "author-model" } }],
+    [
+      "svg",
+      { svg_model: "author-model", svg_reasoning_effort: "xhigh", quality: "low", complexity: "low" },
+      {
+        output_format: "svg",
+        svg: { model: "author-model", reasoning: { effort: "xhigh" } },
+        quality: "low",
+        complexity: "low",
+      },
+    ],
+    ["svg", { svg_reasoning_effort: null }, { output_format: "svg" }],
     ["svg", {}, { output_format: "svg" }],
-  ] as const)("sends output_format %s with only the fields that belong to it", async (format, extra, expected) => {
-    const fetchMock = stubImage()
+  ] as const
+  const references = ["data:image/png;base64,AAA"]
 
-    await callApi(generateArgs({ output_format: format, ...extra }))
+  describe.each([
+    ["imagegen", "generations", (extra: object) => callApi(generateArgs(extra)), {}],
+    [
+      "imageedit",
+      "edits",
+      (extra: object) => callEdit(editArgs(extra), references),
+      { images: [{ image_url: references[0] }] },
+    ],
+  ] as const)("%s", (_tool, endpoint, call, sentReferences) => {
+    test.each(formatCases)(
+      "sends output_format %s with only the fields that belong to it",
+      async (format, extra, expected) => {
+        const fetchMock = stubImage()
 
-    const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe("https://api.openai.com/v1/images/generations")
-    expect(JSON.parse(init.body as string)).toEqual({
-      model: "gpt-image-2.6-sunburst",
-      prompt: "a cat",
-      size: "1536x864",
-      quality: "auto",
-      n: 1,
-      stream: false,
-      ...expected,
-    })
+        await call({ output_format: format, ...extra })
+
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        const [url, init] = fetchMock.mock.calls[0]
+        expect(url).toBe(`https://api.openai.com/v1/images/${endpoint}`)
+        expect(JSON.parse(init.body as string)).toEqual({
+          model: "gpt-image-2.6-sunburst",
+          prompt: "a cat",
+          size: "1536x864",
+          quality: "auto",
+          n: 1,
+          ...sentReferences,
+          ...expected,
+        })
+      },
+    )
   })
 
-  test.each([
-    ["jpeg", {}, { output_format: "jpeg", background: "opaque" }],
-    ["webp", { background: "transparent" }, { output_format: "webp", background: "transparent" }],
-  ] as const)("imageedit sends output_format %s to the edits endpoint", async (format, extra, expected) => {
+  test("trims svg_model before sending it", async () => {
+    const parsed = openaiApiImagegen.schema.parse(
+      generateArgs({ output_format: "svg", svg_model: " author-model " }),
+    ) as GenerateArgs
     const fetchMock = stubImage()
 
-    await callEdit(editArgs({ output_format: format, ...extra }), ["data:image/png;base64,AAA"])
+    await callApi(parsed)
 
-    const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe("https://api.openai.com/v1/images/edits")
-    expect(JSON.parse(init.body as string)).toMatchObject(expected)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).svg).toEqual({ model: "author-model" })
   })
 
   test("never sends the legacy response_format or an organization header", async () => {
@@ -262,6 +290,105 @@ describe("OpenAI Images API backend request", () => {
     await expect(act).rejects.toThrow(
       'openai-api images request failed: 401 {"error":{"message":"Incorrect API key provided: [redacted]."}}',
     )
+  })
+
+  describe("a rejected SVG request that names the svg field", () => {
+    const rejection = (param: string | null, padding = 0, text = "SVG generation requires 'svg.model'.") =>
+      JSON.stringify({
+        error: {
+          message: `${text} sk-images ${"x".repeat(padding)}`,
+          type: "invalid_request_error",
+          param,
+          code: "missing_required_parameter",
+        },
+      })
+    const reject = (body: string) => {
+      const fetchMock = mock(async (_url: string, _init: RequestInit) => new Response(body, { status: 400 }))
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+      return fetchMock
+    }
+    const failure = (act: Promise<unknown>) =>
+      act.then(
+        () => undefined,
+        (error: Error) => error.message,
+      )
+    const lookup = 'imagegen_models({ provider: "openai-api" }) reports svgAuthor.recommended'
+
+    test.each([
+      ["imagegen", (extra: object) => callApi(generateArgs(extra))],
+      ["imageedit", (extra: object) => callEdit(editArgs(extra), ["data:image/png;base64,AAA"])],
+    ] as const)(
+      "%s without svg_model says to set svg_model and where to find the author, once",
+      async (_tool, call) => {
+        // The param sits after a long message that does not name svg.model, beyond the bounded detail, and is still
+        // recognised.
+        const fetchMock = reject(rejection("svg.model", 800, "An author model is required."))
+
+        const message = await failure(call({ output_format: "svg" }))
+
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(message).toStartWith("openai-api images request failed: 400 ")
+        expect(message).not.toContain("sk-images")
+        expect(message).not.toContain('"param"')
+        expect(message).toContain("This project requires an SVG author: set svg_model with output_format svg.")
+        expect(message).toContain(lookup)
+        expect(message).toContain("billed separately")
+      },
+    )
+
+    test("with a rejected svg_model says when to omit it, without repeating it", async () => {
+      reject(rejection("svg.model"))
+
+      const message = await failure(callApi(generateArgs({ output_format: "svg", svg_model: "gpt-6.1-terra" })))
+
+      expect(message).toContain("OpenAI rejected this svg_model.")
+      expect(message).not.toContain("gpt-6.1-terra")
+      expect(message).toContain("If this project has no SVG author selection, omit svg_model and svg_reasoning_effort")
+      expect(message).toContain(lookup)
+    })
+
+    test.each([
+      ["the svg.reasoning.effort param", rejection("svg.reasoning.effort")],
+      ["text naming it under the bare svg param", rejection("svg", 0, "Unsupported svg.reasoning.effort 'max'.")],
+      ["text naming it without a param", rejection(null, 0, "Unsupported svg.reasoning.effort 'max'.")],
+    ])("with a rejected reasoning effort says to omit or change it, from %s", async (_case, body) => {
+      reject(body)
+
+      const message = await failure(
+        callApi(generateArgs({ output_format: "svg", svg_model: "author", svg_reasoning_effort: "max" })),
+      )
+
+      expect(message).toContain("OpenAI rejected svg_reasoning_effort for this author.")
+      expect(message).not.toContain("rejected this svg_model")
+    })
+
+    test.each([
+      ["a bare svg param whose text names no svg field", rejection("svg", 0, "Invalid svg object.")],
+      // A specific param decides even when the text names the other field.
+      ["the svg.model param over text naming svg.reasoning", rejection("svg.model", 0, "See svg.reasoning.effort.")],
+    ])("treats %s as an author rejection", async (_case, body) => {
+      reject(body)
+
+      const message = await failure(callApi(generateArgs({ output_format: "svg" })))
+
+      expect(message).toContain("This project requires an SVG author")
+    })
+
+    test.each([
+      ["another field", "svg", rejection("size")],
+      ["another field whose text names svg.reasoning", "svg", rejection("size", 0, "See svg.reasoning.effort.")],
+      ["a generic failure without a param", "svg", rejection(null, 0, "The server had an error processing your SVG.")],
+      ["a body that is not JSON", "svg", "upstream boom"],
+      ["a raster request", "png", rejection("svg.model")],
+    ] as const)("adds no SVG advice for %s", async (_case, output_format, body) => {
+      reject(body)
+
+      const message = await failure(callApi(generateArgs({ output_format })))
+
+      expect(message).toStartWith("openai-api images request failed: 400 ")
+      expect(message).not.toContain("svg_model")
+      expect(message).not.toContain("svg_reasoning_effort")
+    })
   })
 })
 
@@ -334,47 +461,98 @@ describe("OpenAI Images API backend arguments", () => {
     expect(text).not.toMatch(/Codex|unverified|1254x1254|in the prompt sentence/)
   })
 
-  test("imageedit schema describes raster output only", () => {
-    const edit = z.toJSONSchema(openaiApiImageedit.schema, { io: "input" }) as {
-      properties: Record<string, { anyOf?: Array<{ enum?: string[] }>; description: string }>
-    }
+  const toolSchemas = [
+    ["imagegen", openaiApiImagegen.schema, {}],
+    ["imageedit", openaiApiImageedit.schema, { images: ["ref.png"] }],
+  ] as const
 
-    expect(Object.keys(edit.properties)).not.toContain("frame_count")
-    expect(Object.keys(edit.properties)).not.toContain("svg_model")
-    expect(edit.properties.output_format.anyOf?.[0].enum).toEqual(["png", "jpeg", "webp"])
-    expect(edit.properties.out.description).toContain("PNG, JPEG or WebP bytes")
+  test("both tools publish the same output controls and descriptions", () => {
+    type Properties = Record<string, { anyOf?: Array<{ enum?: string[] }>; description: string }>
+    const [generate, edit] = toolSchemas.map(
+      ([, schema]) => (z.toJSONSchema(schema, { io: "input" }) as { properties: Properties }).properties,
+    )
+    const controls = [
+      "size",
+      "out",
+      "background",
+      "quality",
+      "output_format",
+      "output_compression",
+      "complexity",
+      "frame_count",
+      "frame_duration_ms",
+      "svg_model",
+      "svg_reasoning_effort",
+    ]
+
+    for (const name of controls) expect(edit[name], name).toEqual(generate[name])
+    expect(edit.output_format.anyOf?.[0].enum).toEqual(["png", "jpeg", "webp", "gif", "svg"])
+    expect(edit.svg_reasoning_effort.anyOf?.[0].enum).toEqual([
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ])
+    expect(edit.out.description).toContain("PNG, JPEG, WebP, GIF or SVG bytes")
+    expect(edit.images.description).toContain("PNG, JPEG or WebP, for every output format")
+    expect(edit.mask.description).toContain("GIF output takes no mask")
   })
 
-  test("accepts every documented output format and the GIF limits at both ends", () => {
-    for (const output_format of ["png", "jpeg", "webp", "gif", "svg"]) {
-      expect(parse({ size: "1024x1024", output_format }).success).toBe(true)
-    }
-    for (const [frame_count, frame_duration_ms] of [
-      [2, 20],
-      [16, 2000],
-    ]) {
-      expect(parse({ size: "1024x1024", output_format: "gif", frame_count, frame_duration_ms }).success).toBe(true)
-    }
-    expect(parse({ size: "1024x1024", output_format: "webp", background: "transparent" }).success).toBe(true)
+  describe.each(toolSchemas)("%s formats", (_name, schema, extra) => {
+    const check = (value: Record<string, unknown>) =>
+      schema.safeParse({ prompt: "p", out: "o.png", size: "1024x1024", ...extra, ...value })
+
+    test("accepts every documented output format, the GIF limits at both ends and auto GIF frames", () => {
+      for (const output_format of ["png", "jpeg", "webp", "gif", "svg"]) {
+        expect(check({ output_format }).success).toBe(true)
+      }
+      for (const [frame_count, frame_duration_ms] of [
+        [2, 20],
+        [16, 2000],
+      ]) {
+        expect(check({ output_format: "gif", frame_count, frame_duration_ms }).success).toBe(true)
+      }
+      expect(check({ output_format: "gif", size: "auto" }).success).toBe(true)
+      expect(check({ output_format: "webp", background: "transparent" }).success).toBe(true)
+      for (const svg_reasoning_effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+        expect(check({ output_format: "svg", svg_model: "author", svg_reasoning_effort }).success).toBe(true)
+      }
+    })
   })
 
-  test("documents the output controls and the GIF limits as tool limits", () => {
+  test("imageedit accepts a mask with SVG output", () => {
+    const result = openaiApiImageedit.schema.safeParse({
+      ...editArgs({ output_format: "svg" }),
+      mask: "mask.png",
+    })
+    expect(result.success).toBe(true)
+  })
+
+  test("documents the output controls, the GIF limits and the SVG author", () => {
     const schema = z.toJSONSchema(openaiApiImagegen.schema, { io: "input" }) as {
       properties: Record<string, { description: string }>
     }
 
     expect(schema.properties.size.description).toContain("Check the returned dimensions when they matter.")
+    expect(schema.properties.size.description).toContain("auto lets the API choose a frame size")
     expect(schema.properties.out.description).toContain("PNG, JPEG, WebP, GIF or SVG")
-    expect(schema.properties.frame_count.description).toContain("not a proven provider maximum")
+    expect(schema.properties.frame_count.description).toContain("share the model's pixel budget")
     expect(schema.properties.frame_duration_ms.description).toContain("not a proven provider maximum")
-    expect(schema.properties.svg_model.description).toContain("never guess one")
+    expect(schema.properties.svg_model.description).toContain("never guess an ID")
+    expect(schema.properties.svg_model.description).toContain(
+      'imagegen_models({ provider: "openai-api" }) reports svgAuthor.recommended',
+    )
+    expect(schema.properties.svg_reasoning_effort.description).toContain("depends on the author model")
     expect(schema.properties.background.description).toContain("transparent needs output_format png or webp")
+    expect(schema.properties.quality.description).toContain(
+      "auto (the default), low, medium or high; GPT Image 2.5 and 2.6 Sunburst and Flare also take xhigh and max",
+    )
   })
 
-  describe.each([
-    ["imagegen", openaiApiImagegen.schema, {}],
-    ["imageedit", openaiApiImageedit.schema, { images: ["ref.png"] }],
-  ] as const)("%s complexity and output_compression", (_name, schema, extra) => {
+  describe.each(toolSchemas)("%s complexity and output_compression", (_name, schema, extra) => {
     const check = (value: Record<string, unknown>) =>
       schema.safeParse({ prompt: "p", out: "o.jpg", size: "1024x1024", ...extra, ...value })
     const problem = (value: Record<string, unknown>) => {
@@ -403,14 +581,11 @@ describe("OpenAI Images API backend arguments", () => {
       ["compression below 0", { output_format: "jpeg", output_compression: -1 }, "output_compression", ""],
       ["compression above 100", { output_format: "webp", output_compression: 101 }, "output_compression", ""],
       ["fractional compression", { output_format: "jpeg", output_compression: 50.5 }, "output_compression", ""],
+      ["compression with gif", { output_format: "gif", output_compression: 50 }, "output_compression", "jpeg or webp"],
+      ["compression with svg", { output_format: "svg", output_compression: 50 }, "output_compression", "jpeg or webp"],
     ])("rejects %s", (_case, value, path, message) => {
       expect(problem(value)).toMatchObject({ path, message: expect.stringContaining(message) })
     })
-  })
-
-  test.each(["gif", "svg"])("imagegen rejects output_compression with %s", (output_format) => {
-    const issue = parse({ size: "1024x1024", output_format, output_compression: 50 }).error?.issues[0]
-    expect(issue?.path).toEqual(["output_compression"])
   })
 
   test.each([
@@ -433,12 +608,19 @@ describe("OpenAI Images API backend arguments", () => {
         "complexity low, medium or high for gpt-image-2.6-sunburst (the default) or gpt-image-2.6-flare only",
         "separate from quality",
         "imagegen_models model set to that ID",
+        "gif (animated; frame_count 2 to 16, frame_duration_ms 20 to 2000, size auto allowed)",
+        "svg (static vector; svg_model and svg_reasoning_effort",
+        "returns to its first pose, and check the last-to-first transition",
+        'imagegen_models({ provider: "openai-api" }) reports svgAuthor.recommended',
       ]) {
         expect(description).toContain(term)
       }
     }
-    expect(openaiApiImagegen.description).toContain("gif (animated, frame_count 2 to 16")
-    expect(openaiApiImagegen.description).toContain("svg (static vector")
+    expect(openaiApiImageedit.description).toStartWith(
+      "Edit or combine images into one new image (raster, animated GIF or static SVG) via the OpenAI Images API",
+    )
+    expect(openaiApiImageedit.description).toContain("not an exact trace")
+    expect(openaiApiImageedit.description).not.toMatch(/only from imagegen|generation-only/)
   })
 
   test("reports only the saved image in the result text, even with an explicit model and quality", async () => {
@@ -498,7 +680,8 @@ describe("OpenAI model lookup", () => {
         expect(entry.example).toMatchObject({ provider, model })
         expect(toolNamed(entry.tool).input.safeParse(entry.example).success).toBe(true)
         expect("complexity" in entry.properties).toBe(model !== "gpt-image-1")
-        expect("frame_count" in entry.properties).toBe(entry.tool === "imagegen")
+        expect("frame_count" in entry.properties).toBe(true)
+        expect("svg_reasoning_effort" in entry.properties).toBe(true)
         expect("mask" in entry.properties).toBe(entry.tool === "imageedit")
         expect(entry.required).toEqual(expect.arrayContaining(["provider", "size", "prompt", "out"]))
       }
@@ -531,6 +714,92 @@ describe("OpenAI model lookup", () => {
     const unfiltered = (await models({ provider })).output.next
     expect(unfiltered).toContain(detailsHint)
     expect(unfiltered).not.toContain(noOperations)
+  })
+
+  describe("SVG author recommendation", () => {
+    // Look-alike IDs that a prefix guess would pick, around the exact preferred IDs.
+    const authors = [
+      { id: "gpt-6.3-terra", created: 1_900_000_000 },
+      { id: "gpt-6.2-sol-mini", created: 1_890_000_000 },
+      { id: "gpt-6.1-terra", created: 1_850_000_000 },
+      { id: "gpt-6.1-sol", created: 1_840_000_000 },
+      { id: "gpt-6.2-sol", created: 1_830_000_000 },
+    ]
+    const recommendation = {
+      recommended: "gpt-6.2-sol",
+      alternatives: ["gpt-6.1-sol", "gpt-6.1-terra"],
+      guidance: expect.stringContaining("only when the operator names an author or the project is known to have"),
+    }
+    // Guidance every answer carries, with or without a recommended author.
+    const commonGuidance = [
+      "Use the author the operator names",
+      "The author's tokens are billed separately from the reference image.",
+      "A listed ID is not proof that this key can author SVG with it.",
+    ]
+
+    test("comes from the whole list in preference order on every lookup, filtered or not", async () => {
+      stubModels({ data: [...listed, ...authors] })
+      const { models } = await loadV2Tool()
+      const provider = "openai-api"
+
+      for (const args of [{}, { model: "gpt-image-2.6-sunburst" }, { model: "gpt-4.1" }, { query: "flare" }]) {
+        const { output, text } = await models({ provider, ...args })
+        expect(output.providers[0].svgAuthor, JSON.stringify(args)).toEqual(recommendation)
+        expect(text).toContain(
+          "SVG author (svg_model): recommended gpt-6.2-sol; alternatives in order: gpt-6.1-sol, gpt-6.1-terra.",
+        )
+        // The filtered answer lists none of the authors as models; the recommendation still names them.
+        if ("query" in args) expect(output.providers[0].models.map((m) => m.id)).toEqual(["gpt-image-2.6-flare"])
+      }
+    })
+
+    test("guidance says when to use the recommended author, and its billing", async () => {
+      stubModels({ data: [...listed, ...authors] })
+
+      const answer = await lookUpOpenAiModels("sk-images", {}, signal, "gpt-image-2.6-sunburst")
+
+      for (const text of commonGuidance) expect(answer.svgAuthor?.guidance).toContain(text)
+      expect(answer.svgAuthor?.guidance).toContain("leaves the choice to you, use the recommended author")
+      expect(answer.svgAuthor?.guidance).not.toContain("ask the operator")
+    })
+
+    test("skips a preferred ID the key does not list", async () => {
+      stubModels({ data: [...listed, ...authors.filter((m) => m.id !== "gpt-6.2-sol")] })
+
+      const answer = await lookUpOpenAiModels("sk-images", {}, signal, "gpt-image-2.6-sunburst")
+
+      expect(answer.svgAuthor).toMatchObject({ recommended: "gpt-6.1-sol", alternatives: ["gpt-6.1-terra"] })
+    })
+
+    test("says so, and how to choose explicitly, when no preferred author is listed", async () => {
+      stubModels({
+        data: [...listed, ...authors.filter((m) => !["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"].includes(m.id))],
+      })
+
+      const answer = await lookUpOpenAiModels("sk-images", {}, signal, "gpt-image-2.6-sunburst")
+
+      expect(answer.svgAuthor).toEqual({
+        recommended: null,
+        alternatives: [],
+        guidance: expect.stringContaining("None of gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra is listed for this key"),
+      })
+      for (const text of commonGuidance) expect(answer.svgAuthor?.guidance).toContain(text)
+      expect(answer.svgAuthor?.guidance).toEndWith(
+        "so there is no recommended author: when selection is enabled and the operator has not named an author, ask the operator for an author ID. Do not guess an ID.",
+      )
+      expect(answer.content).toContain("SVG author (svg_model): no preferred author listed.")
+      expect(answer.content).not.toContain("gpt-6.3-terra")
+    })
+
+    test("reaches the all:true index in text and structure", async () => {
+      stubModels({ data: [...listed, ...authors] })
+      const { models } = await loadV2Tool({ backend: "openai-api" })
+
+      const index = await models({ all: true })
+
+      expect(index.output.providers[0].svgAuthor).toEqual(recommendation)
+      expect(index.text).toContain("SVG author (svg_model): recommended gpt-6.2-sol")
+    })
   })
 
   test("does not offer the same unfiltered lookup when the key lists no image model", async () => {

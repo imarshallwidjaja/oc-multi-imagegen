@@ -120,56 +120,76 @@ function imagesApiOperation(
   }
 }
 
-// The OpenAI Images API adds output controls whose combinations are checked before permission or any request. GIF and
-// SVG come only from generation, so imageedit refuses their format and controls.
-const OPENAI_NULLS = { ...NULLS, output_format: null }
+// The OpenAI Images API adds output controls whose combinations are checked before permission or any request. Both
+// tools take every output format and its controls, with the same rules.
+const OPENAI_NULLS = {
+  ...NULLS,
+  output_format: null,
+  frame_count: null,
+  frame_duration_ms: null,
+  svg_model: null,
+  svg_reasoning_effort: null,
+}
+const OPENAI_ABSENT_WHEN_NULL = ["frame_count", "frame_duration_ms", "svg", "preview"]
+const openaiFormatInvalid = (args: Record<string, unknown>): Operation["invalid"] => [
+  ["an unknown output format", { ...args, output_format: "bmp" }, "at output_format"],
+  ["size auto without GIF output", { ...args, size: "auto" }, "auto is accepted only with output_format gif"],
+  ["frame_count without GIF output", { ...args, frame_count: 4 }, "at frame_count"],
+  ["frame_count above the tool limit", { ...args, output_format: "gif", frame_count: 17 }, "at frame_count"],
+  ["a fractional frame_count", { ...args, output_format: "gif", frame_count: 2.5 }, "at frame_count"],
+  [
+    "frame_duration_ms below the tool limit",
+    { ...args, output_format: "gif", frame_duration_ms: 10 },
+    "at frame_duration_ms",
+  ],
+  [
+    "frame_duration_ms with SVG output",
+    { ...args, output_format: "svg", frame_duration_ms: 100 },
+    "at frame_duration_ms",
+  ],
+  ["svg_model without SVG output", { ...args, output_format: "gif", svg_model: "author" }, "at svg_model"],
+  ["an empty svg_model", { ...args, output_format: "svg", svg_model: "" }, "at svg_model"],
+  ["a blank svg_model", { ...args, output_format: "svg", svg_model: "  " }, "at svg_model"],
+  [
+    "svg_reasoning_effort without svg_model",
+    { ...args, output_format: "svg", svg_reasoning_effort: "low" },
+    "only used with output_format svg and svg_model",
+  ],
+  [
+    "svg_reasoning_effort without SVG output",
+    { ...args, output_format: "png", svg_reasoning_effort: "low" },
+    "only used with output_format svg and svg_model",
+  ],
+  [
+    "an undocumented svg_reasoning_effort",
+    { ...args, output_format: "svg", svg_model: "author", svg_reasoning_effort: "extreme" },
+    "at svg_reasoning_effort",
+  ],
+  ["a transparent JPEG", { ...args, output_format: "jpeg", background: "transparent" }, "at background"],
+  ["a transparent GIF", { ...args, output_format: "gif", background: "transparent" }, "at background"],
+  ["a transparent SVG", { ...args, output_format: "svg", background: "transparent" }, "at background"],
+]
 const openaiGeneration: Operation = {
   ...imagesApiOperation("imagegen", "https://api.openai.com/v1/images/generations", "openai-api", GENERATE_ARGS, [
     ...GENERATION_INVALID,
-    ["an unknown output format", { ...GENERATE_ARGS, output_format: "bmp" }, "at output_format"],
-    ["frame_count without GIF output", { ...GENERATE_ARGS, frame_count: 4 }, "at frame_count"],
-    ["frame_count above the tool limit", { ...GENERATE_ARGS, output_format: "gif", frame_count: 17 }, "at frame_count"],
-    ["a fractional frame_count", { ...GENERATE_ARGS, output_format: "gif", frame_count: 2.5 }, "at frame_count"],
-    [
-      "frame_duration_ms below the tool limit",
-      { ...GENERATE_ARGS, output_format: "gif", frame_duration_ms: 10 },
-      "at frame_duration_ms",
-    ],
-    [
-      "frame_duration_ms with SVG output",
-      { ...GENERATE_ARGS, output_format: "svg", frame_duration_ms: 100 },
-      "at frame_duration_ms",
-    ],
-    ["svg_model without SVG output", { ...GENERATE_ARGS, output_format: "gif", svg_model: "author" }, "at svg_model"],
-    ["an empty svg_model", { ...GENERATE_ARGS, output_format: "svg", svg_model: "" }, "at svg_model"],
-    ["a transparent JPEG", { ...GENERATE_ARGS, output_format: "jpeg", background: "transparent" }, "at background"],
-    ["a transparent GIF", { ...GENERATE_ARGS, output_format: "gif", background: "transparent" }, "at background"],
+    ...openaiFormatInvalid(GENERATE_ARGS),
   ]),
-  nulls: { ...OPENAI_NULLS, frame_count: null, frame_duration_ms: null, svg_model: null },
+  nulls: OPENAI_NULLS,
   nullBody: { background: "opaque", output_format: "png" },
-  absentWhenNull: ["frame_count", "frame_duration_ms", "svg", "preview"],
+  absentWhenNull: OPENAI_ABSENT_WHEN_NULL,
   savesGifAndSvg: true,
 }
 
-const GENERATION_ONLY = "GIF and SVG output come only from imagegen"
 const openaiEdit: Operation = {
   ...imagesApiOperation("imageedit", "https://api.openai.com/v1/images/edits", "openai-api", EDIT_ARGS, [
     ...editInvalid(16),
-    ["GIF output", { ...EDIT_ARGS, output_format: "gif" }, `output_format gif is generation-only`],
-    ["SVG output", { ...EDIT_ARGS, output_format: "svg" }, `output_format svg is generation-only`],
-    ["an unknown output format", { ...EDIT_ARGS, output_format: "bmp" }, "at output_format"],
-    ["frame_count", { ...EDIT_ARGS, frame_count: 4 }, `Unsupported argument: frame_count. ${GENERATION_ONLY}`],
-    [
-      "frame_duration_ms",
-      { ...EDIT_ARGS, frame_duration_ms: 150 },
-      `Unsupported argument: frame_duration_ms. ${GENERATION_ONLY}`,
-    ],
-    ["svg_model", { ...EDIT_ARGS, svg_model: "author" }, `Unsupported argument: svg_model. ${GENERATION_ONLY}`],
-    ["a transparent JPEG", { ...EDIT_ARGS, output_format: "jpeg", background: "transparent" }, "at background"],
+    ...openaiFormatInvalid(EDIT_ARGS),
+    ["a mask with GIF output", { ...EDIT_ARGS, output_format: "gif", mask: "mask.png" }, "GIF output takes no mask"],
   ]),
   nulls: { ...OPENAI_NULLS, mask: null },
   nullBody: { background: "opaque", output_format: "png" },
-  absentWhenNull: ["frame_count", "frame_duration_ms", "svg", "preview", "mask"],
+  absentWhenNull: [...OPENAI_ABSENT_WHEN_NULL, "mask"],
+  savesGifAndSvg: true,
 }
 
 const NANO_URL = "https://api.nano-gpt.com/api/v1/images"

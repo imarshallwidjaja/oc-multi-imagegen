@@ -23,7 +23,8 @@ export type ToolDescription = {
   details: string[]
 }
 
-// `what` replaces "one raster image" for a backend that can also generate other formats.
+// `what` replaces "one raster image" (or "one new raster image" for an edit) for a backend that can also return other
+// formats.
 export type GenerationDescription = ToolDescription & { what?: string }
 
 export const RASTER_MEDIUM =
@@ -54,9 +55,16 @@ export function describeGenerationTool({
   ])
 }
 
-export function describeEditTool({ subject, discovery, requires, critical, details }: ToolDescription): string {
+export function describeEditTool({
+  subject,
+  what = "one new raster image",
+  discovery,
+  requires,
+  critical,
+  details,
+}: GenerationDescription): string {
   return assemble([
-    `Edit or combine images into one new raster image via ${subject}; for text only, use ${IMAGEGEN_TOOL}.`,
+    `Edit or combine images into ${what} via ${subject}; for text only, use ${IMAGEGEN_TOOL}.`,
     SKILL_SENTENCE,
     discovery,
     requires,

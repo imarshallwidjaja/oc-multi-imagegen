@@ -21,7 +21,7 @@ describe("backend tools", () => {
 
   test.each([
     ["codex", { imagegen: "PNG, JPEG or WebP", imageedit: "PNG, JPEG or WebP" }],
-    ["openai-api", { imagegen: "PNG, JPEG, WebP, GIF or SVG", imageedit: "PNG, JPEG or WebP" }],
+    ["openai-api", { imagegen: "PNG, JPEG, WebP, GIF or SVG", imageedit: "PNG, JPEG, WebP, GIF or SVG" }],
     ["nano-gpt", { imagegen: "PNG, JPEG or WebP", imageedit: "PNG, JPEG or WebP" }],
     ["opencode", { imagegen: "PNG, JPEG or WebP", imageedit: "PNG, JPEG or WebP" }],
   ])("each %s image tool's out argument names the formats it saves", (backend, expected) => {
@@ -53,7 +53,7 @@ describe("backend tools", () => {
     codex: { imagegen: [codexUnverified], imageedit: [codexUnverified] },
     "openai-api": {
       imagegen: [openaiNoRepeat],
-      imageedit: ["GIF and SVG come only from imagegen.", openaiNoRepeat],
+      imageedit: [openaiNoRepeat, "for every output format", "not an exact trace"],
       imagegen_models: [
         "GET /v1/models",
         "OC_MULTI_IMAGEGEN_OPENAI_API_KEY",

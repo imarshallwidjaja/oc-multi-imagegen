@@ -118,15 +118,16 @@ This provider uses a key separate from the `openai` chat provider. The plugin se
 
 Both image tools default to model `gpt-image-2.6-sunburst`, quality `auto` and output format `png`. Both also take an optional `complexity` for `gpt-image-2.6-sunburst` and `gpt-image-2.6-flare`, and an optional `output_compression` for JPEG and WebP output; see [Codex and OpenAI arguments](tool-reference.md#codex-and-openai-arguments). Any `model` or `quality` string is passed through; the API decides whether the model exists, the key can use it and the settings are supported. Image calls bill the key's account. HTTP errors include the status and response body, with the key removed.
 
-`imagegen` can also return JPEG, WebP, an animated GIF or a static SVG. `imageedit` returns PNG, JPEG or WebP, because the edits endpoint doesn't produce GIF or SVG. [OpenAI output formats](tool-reference.md#openai-output-formats) describes the controls and what the plugin checks before saving.
+Both tools can also return JPEG, WebP, an animated GIF or a static SVG. `imageedit` takes the same still PNG, JPEG or WebP references for every output format. [OpenAI output formats](tool-reference.md#openai-output-formats) describes the controls and what the plugin checks before saving.
 
 ### Model discovery
 
 `imagegen_models({ provider: "openai-api" })` lists the image models visible to the key. The tool descriptions ask agents to call it before choosing a model. Each call asks for the `imagegen_models` permission on the `openai-api` resource, resolves the key the same way as the image tools, and sends one `GET /v1/models` request. Nothing is fetched when the plugin loads, nothing is cached between calls, and a failed request is reported once without a retry or a fallback list. The call generates no image.
 
 - Without filters it lists every `gpt-image-*` and `chatgpt-image-*` ID, newest first, and marks the default. When the default isn't listed for the key, it says so.
-- `query` searches every listed ID, image models or not, with words that must all appear. Use it to find candidate IDs for `svg_model`.
+- `query` searches every listed ID, image models or not, with words that must all appear.
 - `model` checks one exact ID.
+- Every answer, including the `{ all: true }` index, also reports `svgAuthor`, the SVG author to pass as `svg_model`. See [SVG author](tool-reference.md#svg-author).
 
 Direct text for this provider shows up to 200 entries and counts any additional matches. Code Mode returns all matches in `providers[0].models`. A response that isn't a JSON object with a `data` list of models, each with a usable `id`, fails without quoting the body.
 
