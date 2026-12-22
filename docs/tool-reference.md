@@ -221,15 +221,19 @@ GPT Image masking is guided by the prompt rather than locked to the mask's pixel
 
 ## Transparent backgrounds
 
-For Codex and OpenAI, set `background: "transparent"` for a cut-out. Prompt for one subject, complete edges and room around it; asking for transparency in prose doesn't set the argument.
+For a raster cut-out on Codex and OpenAI, set `background: "transparent"`. Prompt for one subject, complete edges and room around it; asking for transparency in prose doesn't set the argument.
 
-Codex and OpenAI default to `opaque`. OpenAI accepts `transparent` only with PNG or WebP output. On NanoGPT, only the supported GPT Image 2.5 Flare pair exposes `background`, with `auto`, `opaque` or `transparent`; no default is injected. For other NanoGPT families, request transparency in the prompt without passing `background`; results vary by model. See the [observed workflow outcomes](backends.md#nanogpt-live-workflow-coverage).
+For raster output, Codex and OpenAI default to `opaque`. OpenAI accepts `transparent` only with PNG or WebP output, so it refuses `transparent` for GIF and SVG; for those it sends `background` only when the call sets it. On NanoGPT, only the supported GPT Image 2.5 Flare pair exposes `background`, with `auto`, `opaque` or `transparent`; no default is injected. For other NanoGPT families, request transparency in the prompt without passing `background`; results vary by model. See the [observed workflow outcomes](backends.md#nanogpt-live-workflow-coverage).
+
+For an OpenAI SVG with a clear background, omit `background` and ask in the prompt for no background rectangle or canvas fill, in every call including edits and corrections. When a reference has a transparent background, say to keep it unless the operator wants a background. Transparency requested only in the prompt is uncertain.
 
 The plugin doesn't modify alpha. For a saved PNG, the result reports the shares of transparent, semi-transparent and fully opaque pixels when it can decode the alpha channel, and says the alpha was not measured, with the reason, when it can't (for example tRNS transparency or an interlaced file). For a saved WebP, a simple lossy file has no alpha channel; for an extended or lossless file, the result reports only the alpha flag in the WebP header and doesn't measure pixels.
 
 Fully opaque means exactly the maximum alpha value. A pixel one step below it, such as alpha 254 in an 8-bit PNG, counts as semi-transparent, so a subject that looks solid can report 0% fully opaque.
 
 When a call sets `background: "transparent"` and the saved PNG is confirmed opaque, because it has no alpha channel or its alpha channel measures 100% fully opaque, the result includes a warning that the PNG has no transparent pixels. A PNG whose alpha wasn't measured, such as an interlaced file or one with `tRNS` transparency, gets no warning, and neither does a WebP.
+
+The plugin doesn't render SVG, so it can't tell whether a saved SVG paints a background. Every saved SVG's result says that its background transparency is not verified, whatever the provider reports. A `Provider reported: background transparent` note repeats the API response; it doesn't describe the saved document, which can still contain a background rectangle.
 
 Still check the image on light and dark backgrounds; a filename, RGBA channel or visible checkerboard does not prove transparency. Recorded Codex transparency includes soft edges and partially transparent subject pixels; in a direct-request study, many subject pixels were at alpha 252-253 rather than 255. Post-process when you need a fully opaque subject or hard matte. The [walkthrough](examples.md#transparency-check) records the example icon's actual alpha behavior.
 

@@ -52,6 +52,25 @@ describe("packaged skill", () => {
     expect(content).not.toMatch(/Only the OpenAI Images API `imagegen` offers/)
   })
 
+  test("teaches clear SVG backgrounds by prompt, kept from references and checked by rendering", async () => {
+    const { content } = await loadPackagedSkill()
+
+    for (const cue of [
+      "Keep a reference's transparent or clear background unless the operator asks for a background.",
+      "text-only and reference-guided, corrections included",
+      '"No background rectangle or canvas fill; leave everything outside the subject transparent."',
+      "If transparency is required, explain the limitation and ask before spending.",
+      "general permission to generate is not acceptance. Once they accept it, do not ask again for the same brief within the authorized budget.",
+      "If a clear background was required, report a painted background as a failed requirement; a background the operator asked for is not a failure.",
+      "A provider report of `background transparent` does not show that the saved SVG is transparent",
+      "Render each saved SVG, edits included, on light and dark backgrounds.",
+      "filled holes inside the subject",
+      "Reuse the prompt, including any instruction for a clear background",
+    ]) {
+      expect(content).toContain(cue)
+    }
+  })
+
   test.each([
     ["has no frontmatter", "# Body\n", "no frontmatter"],
     [

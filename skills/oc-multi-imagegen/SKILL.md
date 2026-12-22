@@ -81,11 +81,21 @@ Use a control only where the tool lists it for the chosen model and operation. E
 
 ## Transparency
 
-1. Confirm the exact model, operation and output format support transparency. The OpenAI Images API needs PNG or WebP output; prefer PNG. Codex has no `output_format`.
+1. Confirm the exact model, operation and output format support transparency. The OpenAI Images API needs PNG or WebP output; prefer PNG. Codex has no `output_format`. For SVG output, follow SVG backgrounds below.
 2. Set `background: "transparent"` on each compatible call, including corrections; prose does not set it. Ask for one subject with clear margin.
 3. If the model lacks that control, omit it even when the tool exposes the field. Prompt-only transparency is uncertain. If transparency is required, explain the limitation and ask before spending.
 4. An opaque PNG warning means the cut-out failed. Silence proves nothing. Read measured PNG alpha and check pixels yourself for unmeasured PNGs or WebP, whose header flag is insufficient. Inspect each result on light and dark backgrounds, including after edits.
 5. Check for a clear background and unintended transparency inside the subject. Preserve the original. If needed and authorized, matte locally; otherwise report the problem without another paid call.
+
+### SVG backgrounds
+
+SVG output has no transparent setting, and the plugin does not render SVG. A clear SVG background is therefore a prompt request that only your own inspection confirms.
+
+1. Keep a reference's transparent or clear background unless the operator asks for a background. Add no background, colour or texture the brief does not name.
+2. When the SVG needs a clear background, omit `background` and state it in every prompt, text-only and reference-guided, corrections included: "No background rectangle or canvas fill; leave everything outside the subject transparent." Describe the background only in those terms; words such as "plain" or "solid background" ask for a fill.
+3. Prompt-only SVG transparency is uncertain. If a clear background is required, explain that uncertainty and get the operator's acceptance of it before spending; general permission to generate is not acceptance. Once they accept it, do not ask again for the same brief within the authorized budget.
+4. A provider report of `background transparent` does not show that the saved SVG is transparent, and the result says its transparency is not verified. Render each saved SVG, edits included, on light and dark backgrounds. Check for a background rectangle or fill, filled holes inside the subject (such as the inside of a ring or letter) and halos at the edges.
+5. If a clear background was required, report a painted background as a failed requirement; a background the operator asked for is not a failure. Removing a painted background from the SVG code locally is post-processing that needs authorization; record it in the report.
 
 ## Calls and outputs
 
@@ -100,7 +110,7 @@ Use a control only where the tool lists it for the chosen model and operation. E
 
 For an authorized correction that passes both edit checks, pass the result to `imageedit` as Image 1: "Reproduce Image 1 faithfully: same layout, scale, colours and text. Apply only these corrections: 1. ... 2. ..." Name regions and exact values. Batch all fixes into one round, since each regeneration can change unmentioned things, and compare with the previous version.
 
-An SVG result cannot be Image 1, and the OpenAI Images API refuses a GIF reference. To correct either, where authorized, make a new call in the same format: `imageedit` with the original still references, or `imagegen` from text. Reuse the prompt, say what to keep and list each correction. Otherwise explain and ask.
+An SVG result cannot be Image 1, and the OpenAI Images API refuses a GIF reference. To correct either, where authorized, make a new call in the same format: `imageedit` with the original still references, or `imagegen` from text. Reuse the prompt, including any instruction for a clear background, say what to keep and list each correction. Otherwise explain and ask.
 
 ## Consistent sets
 

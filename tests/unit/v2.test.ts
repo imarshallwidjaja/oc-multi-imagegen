@@ -281,8 +281,16 @@ describe("shared image providers", () => {
       expect(fields).toHaveProperty("frame_count")
       expect(fields).toHaveProperty("svg_model")
       expect(fields).toHaveProperty("svg_reasoning_effort")
-      if (edit) expect(fields).toHaveProperty("mask")
-      else expect(fields).not.toHaveProperty("mask")
+      if (edit) {
+        expect(fields).toHaveProperty("mask")
+        // Shared tool descriptions summarize each provider, so the images field carries the SVG reference cue.
+        expect(typeof fields.images === "object" && fields.images.description).toContain(
+          "openai-api: Required reference images, 1 to 16",
+        )
+        expect(typeof fields.images === "object" && fields.images.description).toContain(
+          "For svg from a reference with a transparent background, keep the background clear unless the operator asks for one: say so in the prompt of each call, corrections included",
+        )
+      } else expect(fields).not.toHaveProperty("mask")
       for (const name of ["complexity", "output_compression", "aspect_ratio", "aspect", "resolution", "seed"]) {
         expect(fields).toHaveProperty(name)
       }

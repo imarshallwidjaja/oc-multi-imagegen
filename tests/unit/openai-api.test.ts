@@ -547,6 +547,9 @@ describe("OpenAI Images API backend arguments", () => {
     )
     expect(schema.properties.svg_reasoning_effort.description).toContain("depends on the author model")
     expect(schema.properties.background.description).toContain("transparent needs output_format png or webp")
+    expect(schema.properties.background.description).toContain(
+      "for an SVG with a clear background, omit it and ask in the prompt for no background rectangle or canvas fill",
+    )
     expect(schema.properties.quality.description).toContain(
       "auto (the default), low, medium or high; GPT Image 2.5 and 2.6 Sunburst and Flare also take xhigh and max",
     )
@@ -612,10 +615,18 @@ describe("OpenAI Images API backend arguments", () => {
         "svg (static vector; svg_model and svg_reasoning_effort",
         "returns to its first pose, and check the last-to-first transition",
         'imagegen_models({ provider: "openai-api" }) reports svgAuthor.recommended',
+        "ask in the prompt for no background rectangle or canvas fill",
+        "a provider-reported background does not establish SVG transparency",
+        "render the saved SVG on light and dark backgrounds",
       ]) {
         expect(description).toContain(term)
       }
     }
+    // Only edits have references whose transparent background a prompt must keep.
+    expect(openaiApiImageedit.description).toContain(
+      "keep the background clear unless the operator asks for one: say so in the prompt of each call, corrections included",
+    )
+    expect(openaiApiImagegen.description).not.toContain("keep the background clear")
     expect(openaiApiImageedit.description).toStartWith(
       "Edit or combine images into one new image (raster, animated GIF or static SVG) via the OpenAI Images API",
     )

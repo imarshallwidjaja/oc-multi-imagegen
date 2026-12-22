@@ -10,7 +10,7 @@ const MAX_OUTPUT_VERSION_SUFFIX = 999
 export const MAX_PREVIEW_BYTES = 3_670_016
 const PREVIEW_FORMATS: readonly OutputFormat[] = RASTER_FORMATS
 
-// What a call asked for beyond saving: an inline preview, and a transparent background whose result is checked.
+// What a call asked for beyond saving: an inline preview, and a transparent background whose PNG result is checked.
 type SaveOptions = { preview?: boolean; expectTransparent?: boolean }
 
 // Creates the first free name among `target` and its -v2 to -v999 variants. Each name is created exclusively, so an
@@ -84,6 +84,11 @@ export async function saveGeneratedImage(
   const versionNote = versioned
     ? ` The target path ${targetPath} already existed; the new image was versioned to avoid overwriting it.`
     : ""
+  // The plugin renders no SVG, so it cannot tell whether a saved SVG paints a background, whatever the provider reports.
+  const svgNote =
+    format === "svg"
+      ? " Its background transparency is not verified: the plugin does not render SVG, and a provider-reported background does not establish it. Render the saved file on light and dark backgrounds and look for a background rectangle or fill."
+      : ""
   const transparencyNote =
     options.expectTransparent && opaquePng
       ? ' Warning: background "transparent" was requested, but the saved PNG has no transparent pixels.'
@@ -102,7 +107,7 @@ export async function saveGeneratedImage(
   return {
     savedPath,
     versioned,
-    message: `Generated image saved to ${savedPath}. The image is ${description}.${extensionNote}${versionNote}${transparencyNote}${previewNote}`,
+    message: `Generated image saved to ${savedPath}. The image is ${description}.${svgNote}${extensionNote}${versionNote}${transparencyNote}${previewNote}`,
     ...(preview ? { preview } : {}),
   }
 }

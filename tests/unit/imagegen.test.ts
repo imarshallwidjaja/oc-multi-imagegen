@@ -256,6 +256,37 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
       expect(result.versioned).toBe(false)
       expect(await readFile(path.join(dir, target))).toEqual(bytes)
     })
+
+    // The provider can report background transparent for an SVG whose canvas is filled. The plugin renders no SVG,
+    // so a filled and an unfilled document get the same statement: neither verified transparent nor reported opaque.
+    const svgDocument = (body: string) =>
+      Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">${body}<circle cx="4" cy="4" r="2"/></svg>`,
+      )
+    test.each([
+      ["a cream canvas rectangle", svgDocument('<rect width="8" height="8" fill="#f5ecd7"/>')],
+      ["no background shape", svgDocument("")],
+    ])("says a saved SVG with %s has unverified transparency despite the provider's report", async (_case, bytes) => {
+      stubFetch(() =>
+        Response.json({
+          background: "transparent",
+          output_format: "svg",
+          data: [{ b64_json: bytes.toString("base64") }],
+        }),
+      )
+      const harness = await createHarness(dir)
+
+      const result = await harness.execute({ ...args, output_format: "svg", out: "emblem.svg" })
+
+      expect(await readFile(path.join(dir, "emblem.svg"))).toEqual(bytes)
+      expect(result.message).toBe(
+        `Generated image saved to ${path.join(dir, "emblem.svg")}. ` +
+          "The image is SVG, a vector document with viewBox 0 0 8 8 (vector units, not pixels). " +
+          "Its background transparency is not verified: the plugin does not render SVG, and a provider-reported background does not establish it. " +
+          "Render the saved file on light and dark backgrounds and look for a background rectangle or fill. " +
+          "Provider reported: background transparent, format svg.",
+      )
+    })
   }
 
   test("treats optional arguments that are null as omitted", async () => {

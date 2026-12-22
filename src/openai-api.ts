@@ -107,13 +107,17 @@ const MODEL = `Optional model name, sent to the API unchanged. Defaults to ${DEF
 // The documented quality values; any other string is still sent unchanged and left to the API.
 const QUALITY = `Optional quality, sent to the API unchanged: ${DEFAULT_QUALITY} (the default), low, medium or high; GPT Image 2.5 and 2.6 Sunburst and Flare also take xhigh and max. For svg it controls the generated reference image.`
 
+// Shared by the imageedit description and its images field, which a multi-provider tool lists per provider.
+const SVG_REFERENCE_BACKGROUND =
+  "For svg from a reference with a transparent background, keep the background clear unless the operator asks for one: say so in the prompt of each call, corrections included, and add no background of your own."
+
 const SVG_AUTHOR_LOOKUP = `${MODELS_TOOL}({ provider: "openai-api" }) reports svgAuthor.recommended from this key's model list`
 
 const ARGS: ArgsSpec = {
   size: sizeField,
   outputFormats: OUTPUT_FORMATS,
   background:
-    "Optional background. For png, jpeg and webp it defaults to opaque, and transparent needs output_format png or webp; use it for a cut-out instead of asking for one in the prompt. For gif and svg it is sent only when set, and only opaque is accepted. The returned alpha can be soft; the tool reports measured PNG alpha (or WebP header flags) without modifying pixels.",
+    "Optional background. For png, jpeg and webp it defaults to opaque, and transparent needs output_format png or webp; use it for a cut-out instead of asking for one in the prompt. For gif and svg it is sent only when set, and only opaque is accepted; for an SVG with a clear background, omit it and ask in the prompt for no background rectangle or canvas fill. The returned alpha can be soft; the tool reports measured PNG alpha (or WebP header flags) without modifying pixels.",
   model: MODEL,
   quality: QUALITY,
 }
@@ -237,7 +241,7 @@ const editSchema = strictArgs(IMAGEEDIT_TOOL, {
   ...editShape({
     ...ARGS,
     maxImages: MAX_REFERENCE_IMAGES,
-    imagesNote: `Each file must be PNG, JPEG or WebP, for every output format. Each encoded data URL, including a mask's, is limited to ${MAX_DATA_URL_LENGTH} characters.`,
+    imagesNote: `Each file must be PNG, JPEG or WebP, for every output format. Each encoded data URL, including a mask's, is limited to ${MAX_DATA_URL_LENGTH} characters. ${SVG_REFERENCE_BACKGROUND}`,
   }),
   ...formatShape,
   mask: z
@@ -361,6 +365,9 @@ const TRANSPARENT = "background transparent makes a cut-out with alpha (png or w
 const FORMAT_CONTROLS = `output_format png, jpeg, webp, gif (animated; frame_count ${FRAME_COUNT.min} to ${FRAME_COUNT.max}, frame_duration_ms ${FRAME_DURATION_MS.min} to ${FRAME_DURATION_MS.max}, size auto allowed) or svg (static vector; svg_model and svg_reasoning_effort for an SVG author); output_compression ${COMPRESSION.min} to ${COMPRESSION.max} for jpeg or webp; complexity low, medium or high for ${COMPLEXITY_MODEL_NAMES} only (separate from quality, which is sent unchanged)`
 const ANIMATION =
   "For a GIF, describe one simple cyclic motion that returns to its first pose, and check the last-to-first transition of the result. All frames share the model's pixel budget: if the API rejects a GIF, use a smaller size or fewer frames."
+// background transparent is refused for svg, so the prompt is the only way to ask for a clear SVG background.
+const SVG_BACKGROUND =
+  "For an SVG with a clear background, ask in the prompt for no background rectangle or canvas fill. That is a request, not a setting, and the result does not verify it: a provider-reported background does not establish SVG transparency, so render the saved SVG on light and dark backgrounds."
 const SVG_AUTHOR = `For svg, set svg_model only when the project has SVG author selection enabled or the operator names an author; ${SVG_AUTHOR_LOOKUP}. Otherwise omit it.`
 const RESULT_FORMATS =
   "The result reports pixel dimensions for rasters, the header's frame size for GIF (frames and animation are not checked), and the viewBox or width and height for SVG, in vector units. An SVG is refused unless it is a static vector document without scripts, external resources or embedded rasters."
@@ -380,6 +387,7 @@ export const openaiApiImagegen = {
       `Controls: ${TRANSPARENT}; ${FORMAT_CONTROLS}. An inpainting mask, or GIF or SVG guided by reference images, belongs to ${IMAGEEDIT_TOOL}.`,
       ANIMATION,
       SVG_AUTHOR,
+      SVG_BACKGROUND,
       RESULT_FORMATS,
       EXACT_MODEL,
       SIZE_IS_REQUESTED,
@@ -405,6 +413,8 @@ export const openaiApiImageedit = {
       "Still references can guide a GIF's subject or motion and an SVG's subject or style; the SVG is newly authored, not an exact trace of a reference.",
       ANIMATION,
       SVG_AUTHOR,
+      SVG_BACKGROUND,
+      SVG_REFERENCE_BACKGROUND,
       RESULT_FORMATS,
       EXACT_MODEL,
       SIZE_IS_REQUESTED,
