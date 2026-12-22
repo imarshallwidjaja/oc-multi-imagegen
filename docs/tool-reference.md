@@ -241,11 +241,11 @@ On the Gemini API, `background` takes `auto`, `opaque` or `transparent`, and not
 
 For an OpenAI SVG with a clear background, omit `background` and ask in the prompt for no background rectangle or canvas fill, in every call including edits and corrections. When a reference has a transparent background, say to keep it unless the operator wants a background. Transparency requested only in the prompt is uncertain.
 
-The plugin doesn't modify alpha. For a saved PNG, the result reports the shares of transparent, semi-transparent and fully opaque pixels when it can decode the alpha channel, and says the alpha was not measured, with the reason, when it can't (for example tRNS transparency or an interlaced file). For a saved WebP, a simple lossy file has no alpha channel; for an extended or lossless file, the result reports only the alpha flag in the WebP header and doesn't measure pixels.
+The plugin doesn't modify alpha. For a saved PNG, the result reports the shares of transparent, semi-transparent and fully opaque pixels when it can decode the alpha channel, and says the alpha was not measured, with the reason, when it can't (for example tRNS transparency or an interlaced file). A saved WebP gets the same shares, measured by decoding it in memory with the image codec in OpenCode's Bun runtime; a simple lossy file has no alpha channel. When the pixels can't be decoded, such as for an animated file, one of 4096x4096 pixels or more, or another runtime, the result reports only the alpha flag in the WebP header and says the pixels weren't measured.
 
 Fully opaque means exactly the maximum alpha value. A pixel one step below it, such as alpha 254 in an 8-bit PNG, counts as semi-transparent, so a subject that looks solid can report 0% fully opaque.
 
-When a call sets `background: "transparent"` and the saved PNG is confirmed opaque, because it has no alpha channel or its alpha channel measures 100% fully opaque, the result includes a warning that the PNG has no transparent pixels. A PNG whose alpha wasn't measured, such as an interlaced file or one with `tRNS` transparency, gets no warning, and neither does a WebP.
+When a call sets `background: "transparent"` and the saved PNG or WebP is confirmed opaque, because it has no alpha channel or measures 100% fully opaque, the result includes a warning that the file has no transparent pixels. A file whose alpha wasn't measured, such as an interlaced PNG or one with `tRNS` transparency, gets no warning. No warning doesn't prove a clean cut-out: a patch of background left around the subject still leaves other pixels transparent.
 
 The plugin doesn't render SVG, so it can't tell whether a saved SVG paints a background. Every saved SVG's result says that its background transparency is not verified, whatever the provider reports. A `Provider reported: background transparent` note repeats the API response; it doesn't describe the saved document, which can still contain a background rectangle.
 
@@ -297,7 +297,7 @@ On Codex, the OpenAI Images API, NanoGPT and `opencode`, the result message can 
 
 Gemini API results report the plugin's measurements and can include [Google Search grounding](#gemini-api-search-grounding) information.
 
-On Codex, the OpenAI Images API, NanoGPT and `opencode`, a response without images still reports its filtered warnings in the error. On the Gemini API it names the block or finish reason; see [Gemini API responses and errors](#gemini-api-responses-and-errors). Reported settings are the provider's statement; the plugin verifies only the saved file's measured format and size.
+On Codex, the OpenAI Images API, NanoGPT and `opencode`, a response without images still reports its filtered warnings in the error. On the Gemini API it names the block or finish reason; see [Gemini API responses and errors](#gemini-api-responses-and-errors). Reported settings are the provider's statement; the plugin measures only the saved file's format, size and, for PNG and WebP where it can, alpha.
 
 ### Result shape
 

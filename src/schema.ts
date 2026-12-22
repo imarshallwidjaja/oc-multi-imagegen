@@ -89,13 +89,16 @@ function controlFields(spec: ArgsSpec) {
       .nullish()
       .describe(
         spec.background ??
-          "Optional background; defaults to opaque. Use transparent for a cut-out instead of asking for one in the prompt. The returned alpha can be soft; the tool reports measured PNG alpha (or WebP header flags) without modifying pixels.",
+          `Optional background; defaults to opaque. Use transparent for a cut-out instead of asking for one in the prompt. ${MEASURED_ALPHA}`,
       ),
     model: z.string().min(1).nullish().describe(spec.model),
     quality: z.string().min(1).nullish().describe(spec.quality),
     preview: previewField(),
   }
 }
+
+export const MEASURED_ALPHA =
+  "The returned alpha can be soft; the tool reports measured PNG or WebP alpha without modifying pixels."
 
 // The imagegen arguments of the Codex and OpenAI Images API backends: text only.
 export function generationShape(spec: ArgsSpec) {

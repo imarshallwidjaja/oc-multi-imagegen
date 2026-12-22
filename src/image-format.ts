@@ -1,7 +1,7 @@
 import * as path from "node:path"
 import { fileTypeFromBuffer } from "file-type"
 import { imageSize } from "image-size"
-import { inspectPngAlpha, type PngAlpha } from "./png-alpha"
+import { inspectPngAlpha, MAX_DECODED_BYTES, type PngAlpha } from "./png-alpha"
 import { inspectSvg } from "./svg"
 
 // The formats a tool can save. Each image tool declares the ones it saves; its `out` argument names the same list.
@@ -39,23 +39,44 @@ function startsLikeMarkup(bytes: Buffer): boolean {
   return bytes[index] === 0x3c
 }
 
-// `opaquePng` is true only for a PNG confirmed to have no transparent or semi-transparent pixel: no alpha channel, or
-// an alpha channel measured fully opaque.
-export type InspectedImage = { format: OutputFormat; description: string; opaquePng?: boolean }
+// `opaque` is true only for a PNG or WebP confirmed to have no transparent or semi-transparent pixel: no alpha channel,
+// or pixels measured fully opaque.
+export type InspectedImage = { format: OutputFormat; description: string; opaque?: boolean }
 
-// Describes the alpha flag of a WebP container whose header inspectImage has already validated: the VP8X alpha bit,
-// or the VP8L alpha_is_used bit. A lossy VP8 image without a VP8X chunk has no alpha channel. RFC 9649 section 3.4
-// defines alpha_is_used as a hint, and section 2.7.1 defines the VP8X alpha bit as a header declaration; neither
-// proves what the pixels hold without decoding them, and they are not decoded.
-function describeWebpAlpha(bytes: Buffer): string {
+// Measures a WebP's alpha through Bun's image codec, which OpenCode's runtime provides, by decoding to a PNG in memory.
+// Returns undefined when the pixels cannot be measured: another runtime, an animated or damaged file, or one too large.
+async function measureWebpAlpha(bytes: Buffer): Promise<PngAlpha | undefined> {
+  if (typeof Bun === "undefined" || typeof Bun.Image !== "function") return undefined
+  try {
+    const alpha = inspectPngAlpha(await new Bun.Image(bytes, { maxPixels: MAX_DECODED_BYTES / 4 }).png().bytes())
+    return alpha.status === "unmeasured" ? undefined : alpha
+  } catch {
+    return undefined
+  }
+}
+
+// Describes the alpha of a WebP container whose header inspectImage has already validated. A lossy VP8 image without a
+// VP8X chunk has no alpha channel. Unmeasured pixels leave only the VP8X alpha bit or the VP8L alpha_is_used bit: RFC
+// 9649 section 3.4 defines alpha_is_used as a hint, and section 2.7.1 defines the VP8X alpha bit as a header
+// declaration, so neither proves what the pixels hold.
+async function inspectWebpAlpha(bytes: Buffer): Promise<{ text: string; opaque: boolean }> {
   const chunk = bytes.toString("ascii", 12, 16)
-  if (chunk === "VP8 ") return "no alpha channel"
+  if (chunk === "VP8 ") return { text: "no alpha channel", opaque: true }
+  const alpha = await measureWebpAlpha(bytes)
+  if (alpha) {
+    const opaque = isOpaque(alpha)
+    return { text: opaque ? "100% fully opaque (0 transparent pixels)" : describePngAlpha(alpha), opaque }
+  }
   // After the VP8L one-byte 0x2f signature: 14 bits of width - 1, 14 bits of height - 1, then alpha_is_used.
   const flag = chunk === "VP8X" ? (bytes[20] & 0x10) !== 0 : ((bytes.readUInt32LE(21) >>> 28) & 1) === 1
-  return flag
+  const text = flag
     ? "alpha flag set in the WebP header (pixels not measured)"
     : "no alpha flag in the WebP header (pixels not measured)"
+  return { text, opaque: false }
 }
+
+const isOpaque = (alpha: PngAlpha) =>
+  alpha.status === "no-alpha" || (alpha.status === "measured" && alpha.opaquePixels === alpha.totalPixels)
 
 // A share of the total that reads 0% or 100% only when it is exactly none or all of the pixels.
 function percent(count: number, total: number): string {
@@ -164,12 +185,12 @@ export async function inspectImage(image: Uint8Array, accepted: readonly OutputF
   const description = `${FORMATS[format].name}, ${pixels}`
   if (format === "png") {
     const alpha = inspectPngAlpha(bytes)
-    const opaquePng =
-      alpha.status === "no-alpha" ||
-      (alpha.status === "measured" && alpha.transparentPixels === 0 && alpha.semiTransparentPixels === 0)
-    return { format, description: `${description}, ${describePngAlpha(alpha)}`, opaquePng }
+    return { format, description: `${description}, ${describePngAlpha(alpha)}`, opaque: isOpaque(alpha) }
   }
-  if (format === "webp") return { format, description: `${description}, ${describeWebpAlpha(bytes)}` }
+  if (format === "webp") {
+    const { text, opaque } = await inspectWebpAlpha(bytes)
+    return { format, description: `${description}, ${text}`, opaque }
+  }
   return { format, description }
 }
 

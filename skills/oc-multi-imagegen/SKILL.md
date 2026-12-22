@@ -72,7 +72,7 @@ When either fails, such as an SVG reference or a GIF from a raster-only provider
 
 Where the tool lists them (the Gemini API `imageedit`), request layers, cut-outs, maps or vector artwork in the prompt, with the image as the reference. Most return several files: count and inspect every saved output.
 
-- Layer decomposition: "Decompose Image 1 into separate layers: the background and each foreground object." Ask for PNG output so every layer keeps its alpha. The first layer is the inpainted background and is meant to be opaque, so an opaque PNG warning on it is not a failed cut-out; check the object layers for transparency.
+- Layer decomposition: "Decompose Image 1 into separate layers: the background and each foreground object. Keep every object at its exact original size and position on a full-size canvas." Ask for PNG output so every layer keeps its alpha. The first layer is the inpainted background and is meant to be opaque, so an opaque PNG warning on it is not a failed cut-out; check the object layers for transparency. Then stack the saved layers in order over the first and compare with Image 1: objects can come back resized or moved. Report a mismatch, and reposition locally only when authorized.
 - Object segmentation: "Return each distinct object in Image 1 as a separate cut-out." Ask for a transparent background. Check each cut-out's edges and that no object is missing or merged.
 - Dense maps (depth, surface normals, instance masks): ask for one map, name its encoding, such as "grayscale depth map, near is white, far is black", and say to keep Image 1's framing so the map aligns. Check the alignment against the original.
 - Vectorization: pass the image as the reference and ask for layered vector artwork with SVG output. Render the SVG and compare it with the reference.
@@ -106,7 +106,7 @@ Use a control only where the tool lists it for the chosen model and operation. E
 1. Confirm the exact model, operation and output format support transparency. The OpenAI Images API needs PNG or WebP output; prefer PNG. The Gemini API needs PNG or an unset output format. Codex has no `output_format`. For SVG output, follow SVG backgrounds below.
 2. Set `background: "transparent"` on each compatible call, including corrections; prose does not set it. Ask for one subject with clear margin.
 3. If the model lacks that control, omit it even when the tool exposes the field. Prompt-only transparency is uncertain. If transparency is required, explain the limitation and ask before spending.
-4. An opaque PNG warning means the cut-out failed. Silence proves nothing. Read measured PNG alpha and check pixels yourself for unmeasured PNGs or WebP, whose header flag is insufficient. Inspect each result on light and dark backgrounds, including after edits.
+4. An opaque PNG or WebP warning means the cut-out failed. Silence proves nothing: a patch of floor or shadow kept around the subject still counts as partly transparent. Read the measured alpha, and check pixels yourself when it says they were not measured; a WebP header flag is insufficient. Inspect each result on light and dark backgrounds, including after edits.
 5. Check for a clear background and unintended transparency inside the subject. Preserve the original. If needed and authorized, matte locally; otherwise report the problem without another paid call.
 
 ### SVG backgrounds
@@ -125,7 +125,7 @@ SVG output has no transparent setting, and the plugin does not render SVG. A cle
 - A call can save several images; count them before planning more. Read every path: each `outputs[].out` when present (it includes the primary), else `out`. Never derive a name; extensions follow the returned format, extras get numbered suffixes, collisions `-vN`.
 - Set `preview: true` for a primary image you want to see; omit it for batches. It attaches only when eligible; no attachment is normal.
 - Where permitted, open every file at full size, cropping dense regions: check quoted strings, colour roles, forbidden content and unrequested changes. Render an SVG to check it; its viewBox is in vector units. For a GIF, check the frames change and compare the last frame with the first for a jump at the loop; the reported size is one frame's. Describe only files you have seen.
-- Measured PNG alpha counts only the maximum value as fully opaque. A subject at alpha 254 looks solid but reports as semi-transparent.
+- Measured alpha counts only the maximum value as fully opaque. A subject at alpha 254 looks solid but reports as semi-transparent.
 - Read every warning. Keep apart what you requested, what the provider reported (a bounded selection), what the plugin measured (format, size, alpha) and what you saw.
 
 ## Correct

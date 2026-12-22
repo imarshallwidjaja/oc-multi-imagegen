@@ -25,6 +25,18 @@ export const LOSSY_WEBP_BUFFER = Buffer.from(
   "base64",
 )
 
+// A lossy 4x2 WebP with an ALPH chunk, encoded by Pillow: its columns have alpha 0, 128, 254 and 255.
+export const ALPHA_WEBP_BUFFER = Buffer.from(
+  "UklGRlwAAABXRUJQVlA4WAoAAAAQAAAAAwAAAQAAQUxQSAkAAAAAAID+/wCA/v8AVlA4ICwAAACQAQCdASoEAAIAAoBCJaACdLoAA5gA/u7/n9CjZRMU//qDP/LQ/9Wh+twAAA==",
+  "base64",
+)
+
+// A two-frame 4x2 WebP encoded by Pillow: the first frame is opaque and the second fully transparent.
+export const ANIMATED_WEBP_BUFFER = Buffer.from(
+  "UklGRoQAAABXRUJQVlA4WAoAAAASAAAAAwAAAQAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAAMAAAEAAGQAAAJWUDhMEQAAAC8DQAAAB1CPItej/4GI6H8AAEFOTUYmAAAAAAAAAAAAAwAAAQAAZAAAAlZQOEwNAAAALwNAABAHEBERiIj+BwA=",
+  "base64",
+)
+
 // A looping two-frame 3x2 GIF89a with a four-colour palette, encoded by hand; Chromium decodes its first frame as
 // white, red and blue columns.
 export const ANIMATED_GIF_BUFFER = Buffer.from(

@@ -7,6 +7,7 @@ import {
   GENERATION_MOVED_ARGUMENTS,
   IMAGEEDIT_TOOL,
   IMAGEGEN_TOOL,
+  MEASURED_ALPHA,
   MODELS_TOOL,
   NO_REFERENCES,
   type Operation,
@@ -462,7 +463,7 @@ function commonShape(operation: Operation) {
       `Optional quality tier, only for models that list it in ${MODELS_TOOL} (${modelsWith("quality")}). Omit it to use the provider default.`,
     ),
     background: optionalControl(
-      `Optional background (${valuesOf("background")}), only for models that list it in ${MODELS_TOOL} (${modelsWith("background")}). With those models use transparent for a cut-out instead of asking in the prompt; with other models request transparency in the prompt. The returned alpha can be soft; the tool reports measured PNG alpha (or WebP header flags) without modifying pixels. A filename, RGBA channel or painted checkerboard does not prove transparency.`,
+      `Optional background (${valuesOf("background")}), only for models that list it in ${MODELS_TOOL} (${modelsWith("background")}). With those models use transparent for a cut-out instead of asking in the prompt; with other models request transparency in the prompt. ${MEASURED_ALPHA} A filename, RGBA channel or painted checkerboard does not prove transparency.`,
     ),
     seed: z
       .number()

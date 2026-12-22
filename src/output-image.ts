@@ -12,7 +12,7 @@ const MAX_COMPANION_BYTES = 64 * 1024
 export const MAX_PREVIEW_BYTES = 3_670_016
 const PREVIEW_FORMATS: readonly OutputFormat[] = RASTER_FORMATS
 
-// What a call asked for beyond saving: an inline preview, and a transparent background whose PNG result is checked.
+// What a call asked for beyond saving: an inline preview, and a transparent background whose PNG or WebP result is checked.
 type SaveOptions = { preview?: boolean; expectTransparent?: boolean }
 
 // Creates the first free name among `target` and its -v2 to -v999 variants. Each name is created exclusively, so an
@@ -71,7 +71,7 @@ export async function saveGeneratedImage(
   options: SaveOptions & { signal?: AbortSignal; sibling?: number } = {},
 ) {
   const requestedPath = path.isAbsolute(out) ? out : path.resolve(ctxDir, out)
-  const { format, description, opaquePng } = await inspectImage(bytes, accepted)
+  const { format, description, opaque } = await inspectImage(bytes, accepted)
   options.signal?.throwIfAborted()
   const adjusted = pathForFormat(requestedPath, format, accepted)
   const extension = path.extname(adjusted)
@@ -95,8 +95,8 @@ export async function saveGeneratedImage(
       ? " Its background transparency is not verified: the plugin does not render SVG, and a provider-reported background does not establish it. Render the saved file on light and dark backgrounds and look for a background rectangle or fill."
       : ""
   const transparencyNote =
-    options.expectTransparent && opaquePng
-      ? ' Warning: background "transparent" was requested, but the saved PNG has no transparent pixels.'
+    options.expectTransparent && opaque
+      ? ` Warning: background "transparent" was requested, but the saved ${formatName(format)} has no transparent pixels.`
       : ""
   let previewNote = ""
   let preview: ImagePreview | undefined

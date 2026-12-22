@@ -8,8 +8,11 @@ import { ImageBatchError, MAX_PREVIEW_BYTES, saveGeneratedImage, saveGeneratedIm
 import type { ProviderImages } from "../../src/provider-images"
 import { inspectSvg } from "../../src/svg"
 import {
+  ALPHA_WEBP_BUFFER,
   ANIMATED_GIF_BUFFER,
+  ANIMATED_WEBP_BUFFER,
   JPEG_BUFFER,
+  LOSSY_WEBP_BUFFER,
   PNG_BUFFER,
   pngChunk,
   rejectionOf,
@@ -225,8 +228,8 @@ describe("saveGeneratedImage", () => {
 })
 
 // Whether a saved image can be attached inline. How OpenCode returns it is covered in v2.test.ts.
-// The warning for a requested transparent background that is missing is covered through the host in
-// imagegen.test.ts. These cases own the PNGs whose alpha the plugin cannot measure, which must not be reported opaque.
+// The warning for a missing transparent background on a PNG is covered through the host in imagegen.test.ts. These
+// cases own WebP, and the files whose alpha the plugin cannot measure, which must not be reported opaque.
 describe("saveGeneratedImage transparency warning", () => {
   // The 8-byte signature and the 25-byte IHDR chunk come first in every PNG solidPng builds.
   const IHDR_END = 33
@@ -249,6 +252,21 @@ describe("saveGeneratedImage transparency warning", () => {
 
     expect(saved.message).toContain(`alpha not measured (${reason})`)
     expect(saved.message).not.toContain("Warning:")
+  })
+
+  test.each([
+    ["an opaque WebP", WEBP_BUFFER, true],
+    ["a simple lossy WebP", LOSSY_WEBP_BUFFER, true],
+    ["a partly transparent WebP", ALPHA_WEBP_BUFFER, false],
+    ["an animated WebP, which is not measured", ANIMATED_WEBP_BUFFER, false],
+  ])("warns only when the file is confirmed opaque: %s", async (_name, bytes, warns) => {
+    const saved = await saveGeneratedImage("out.webp", dir, bytes, RASTER_FORMATS, { expectTransparent: true })
+
+    expect(
+      saved.message.includes(
+        'Warning: background "transparent" was requested, but the saved WebP has no transparent pixels.',
+      ),
+    ).toBe(warns)
   })
 })
 

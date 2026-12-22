@@ -19,6 +19,7 @@ import {
   generationShape,
   IMAGEEDIT_TOOL,
   IMAGEGEN_TOOL,
+  MEASURED_ALPHA,
   MODELS_TOOL,
   strictArgs,
 } from "./schema"
@@ -116,8 +117,7 @@ const SVG_AUTHOR_LOOKUP = `${MODELS_TOOL}({ provider: "openai-api" }) reports sv
 const ARGS: ArgsSpec = {
   size: sizeField,
   outputFormats: OUTPUT_FORMATS,
-  background:
-    "Optional background. For png, jpeg and webp it defaults to opaque, and transparent needs output_format png or webp; use it for a cut-out instead of asking for one in the prompt. For gif and svg it is sent only when set, and only opaque is accepted; for an SVG with a clear background, omit it and ask in the prompt for no background rectangle or canvas fill. The returned alpha can be soft; the tool reports measured PNG alpha (or WebP header flags) without modifying pixels.",
+  background: `Optional background. For png, jpeg and webp it defaults to opaque, and transparent needs output_format png or webp; use it for a cut-out instead of asking for one in the prompt. For gif and svg it is sent only when set, and only opaque is accepted; for an SVG with a clear background, omit it and ask in the prompt for no background rectangle or canvas fill. ${MEASURED_ALPHA}`,
   model: MODEL,
   quality: QUALITY,
 }

@@ -13,7 +13,7 @@ type MeasuredAlpha = {
 export type PngAlpha = MeasuredAlpha | { status: "no-alpha" } | { status: "unmeasured"; reason: string }
 
 // Decoded scanlines above this size are not inflated, so a small compressed stream cannot claim gigabytes of memory.
-const MAX_DECODED_BYTES = 64 * 1024 * 1024
+export const MAX_DECODED_BYTES = 64 * 1024 * 1024
 // IDAT data is retained and concatenated before inflating, so its chunk count and total size are bounded too.
 const MAX_IDAT_CHUNKS = 4096
 const MAX_COMPRESSED_BYTES = MAX_DECODED_BYTES

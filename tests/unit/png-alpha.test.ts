@@ -4,7 +4,13 @@ import * as path from "node:path"
 import { crc32, deflateSync } from "node:zlib"
 import { inspectImage } from "../../src/image-format"
 import { inspectPngAlpha, pngHasAlphaChannel } from "../../src/png-alpha"
-import { LOSSLESS_WEBP_BUFFER, LOSSY_WEBP_BUFFER, WEBP_BUFFER } from "./fixtures"
+import {
+  ALPHA_WEBP_BUFFER,
+  ANIMATED_WEBP_BUFFER,
+  LOSSLESS_WEBP_BUFFER,
+  LOSSY_WEBP_BUFFER,
+  WEBP_BUFFER,
+} from "./fixtures"
 
 const asset = (name: string) => readFileSync(path.join(import.meta.dir, "../../docs/images", name))
 
@@ -305,34 +311,47 @@ describe("inspectImage alpha summary", () => {
     expect(await describePng(interlaced)).toBe("PNG, 1x1 pixels, alpha not measured (interlaced PNG)")
   })
 
+  test("measures WebP pixels, counting near-opaque alpha as semi-transparent", async () => {
+    expect(await inspectImage(ALPHA_WEBP_BUFFER, ["webp"])).toEqual({
+      format: "webp",
+      description: "WebP, 4x2 pixels, alpha: 25% transparent, 50% semi-transparent, 25% fully opaque (maximum alpha)",
+      opaque: false,
+    })
+  })
+
   test.each([
-    ["VP8X with the alpha bit", Buffer.from(WEBP_BUFFER).fill(WEBP_BUFFER[20] | 0x10, 20, 21), true],
-    ["VP8X without the alpha bit", WEBP_BUFFER, false],
-    [
-      "VP8L with alpha_is_used",
-      (() => {
-        const bytes = Buffer.from(LOSSLESS_WEBP_BUFFER)
-        bytes.writeUInt32LE(bytes.readUInt32LE(21) | 0x10000000, 21)
-        return bytes
-      })(),
-      true,
-    ],
-    ["VP8L without alpha_is_used", LOSSLESS_WEBP_BUFFER, false],
-  ] as const)(
-    "reads the WebP header alpha flag from %s without claiming pixel transparency",
-    async (_name, bytes, flag) => {
-      expect((await inspectImage(bytes, ["webp"])).description).toBe(
-        flag
-          ? "WebP, 3x2 pixels, alpha flag set in the WebP header (pixels not measured)"
-          : "WebP, 3x2 pixels, no alpha flag in the WebP header (pixels not measured)",
-      )
-    },
-  )
+    ["VP8X", WEBP_BUFFER],
+    ["VP8L", LOSSLESS_WEBP_BUFFER],
+  ])("reports a %s WebP with only opaque pixels as opaque", async (_name, bytes) => {
+    expect(await inspectImage(bytes, ["webp"])).toEqual({
+      format: "webp",
+      description: "WebP, 3x2 pixels, 100% fully opaque (0 transparent pixels)",
+      opaque: true,
+    })
+  })
+
+  // Valid headers over image data that cannot be decoded, and an animation, whose first frame alone would mislead.
+  const losslessWithAlpha = Buffer.from(LOSSLESS_WEBP_BUFFER.subarray(0, 26))
+  losslessWithAlpha.writeUInt32LE((losslessWithAlpha.readUInt32LE(21) | 0x10000000) >>> 0, 21)
+  test.each([
+    ["an animation", ANIMATED_WEBP_BUFFER, "4x2", true],
+    ["VP8X with the alpha bit", ALPHA_WEBP_BUFFER.subarray(0, 40), "4x2", true],
+    ["VP8X without the alpha bit", WEBP_BUFFER.subarray(0, 40), "3x2", false],
+    ["VP8L with alpha_is_used", losslessWithAlpha, "3x2", true],
+    ["VP8L without alpha_is_used", LOSSLESS_WEBP_BUFFER.subarray(0, 26), "3x2", false],
+  ] as const)("falls back to the header flag for an unmeasurable WebP: %s", async (_name, bytes, size, flag) => {
+    expect(await inspectImage(bytes, ["webp"])).toEqual({
+      format: "webp",
+      description: `WebP, ${size} pixels, ${flag ? "alpha flag set" : "no alpha flag"} in the WebP header (pixels not measured)`,
+      opaque: false,
+    })
+  })
 
   test("reports no alpha for a lossy VP8 WebP", async () => {
     expect(await inspectImage(LOSSY_WEBP_BUFFER, ["webp"])).toEqual({
       format: "webp",
       description: "WebP, 3x2 pixels, no alpha channel",
+      opaque: true,
     })
   })
 })

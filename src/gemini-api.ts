@@ -523,7 +523,7 @@ const RESULT_FORMATS =
 const GROUNDING_DETAIL =
   "grounding web lets the model search Google before drawing, for current or factual subjects; web_and_image also searches images, which cannot search for people. Grounded calls can bill search requests on top of the image. When Google returns Search Suggestions, they are saved unmodified beside the first image as <name>.search.html, and the result says to show them to the user together with the image, unmodified (Gemini API Terms). Grounding takes no svg output or task upscale."
 const PROMPT_TECHNIQUES =
-  'Prompt-driven techniques: layer decomposition (omit background or use auto and set output_format png; layer 0 is the opaque inpainted background, so a "no transparent pixels" warning on it is expected), object segmentation (background transparent), dense perception such as depth, normal or instance maps, and image-to-SVG vectorization (output_format svg). Several returned images are all saved, listed in outputs.'
+  'Prompt-driven techniques: layer decomposition (ask to keep every object at its original size and position, since layers can come back resized or moved; omit background or use auto and set output_format png; layer 0 is the opaque inpainted background, so a "no transparent pixels" warning on it is expected if transparent was requested; stack the saved layers in order and compare them with the reference), object segmentation (background transparent), dense perception such as depth, normal or instance maps, and image-to-SVG vectorization (output_format svg). Several returned images are all saved, listed in outputs.'
 
 const geminiApiImagegen = {
   operation: "generate",
