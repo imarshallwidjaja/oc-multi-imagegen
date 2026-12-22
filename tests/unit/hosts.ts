@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import type { HostGenerateImageInput, HostGenerateImageResult, HostImageModel } from "../../src/credential"
+import type { OutputFormat } from "../../src/image-format"
 import plugin from "../../src/index"
 import type { modelsResultSchema } from "../../src/models"
 import { CONTROL_NAMES } from "../../src/nano-gpt-models"
@@ -8,7 +9,7 @@ import type { ToolSchema } from "../../src/types"
 import { PNG_BASE64 } from "./fixtures"
 
 // The backends and what is specific to each in these tests. Shared host behavior runs against all of them.
-type Backend = "codex" | "openai-api" | "nano-gpt"
+type Backend = "codex" | "openai-api" | "nano-gpt" | "gemini-api"
 
 // One tool call the shared tests make against a backend.
 export type Operation = {
@@ -29,14 +30,32 @@ export type Operation = {
   // The provider failure message for an HTTP 500 answering "upstream boom".
   failure: string
   // The message for a provider answer that holds no usable image.
-  unusableResponse: string
-  // Whether the tool also saves GIF and SVG (true) or only PNG, JPEG and WebP (false).
-  savesGifAndSvg: boolean
+  unusableResponse: string | RegExp
+  // The formats the tool saves; it refuses every other type.
+  formats: readonly OutputFormat[]
+  // For GIF or SVG output: the arguments that ask for it, and what the request body then holds.
+  formatRequests: Partial<Record<"gif" | "svg", { args: Record<string, unknown>; sent: Record<string, unknown> }>>
+}
+
+// How a provider's successful response carries images.
+type ResponseShape = {
+  // A response body holding these image entries, in order.
+  body: (entries: unknown[]) => unknown
+  // One image entry carrying this value as its base64 data.
+  entry: (base64: unknown) => unknown
+  // An entry the backend refuses as that image's own failure.
+  broken: unknown
 }
 
 export type Flavour = {
   backend: Backend
+  // The header that carries the credential, and its value for a key or token.
+  auth: { header: string; value: (secret: string) => string }
+  // The header value of the saved credential.
   authorization: string
+  response: ResponseShape
+  // What an error adds when the image was generated but not saved, for a backend that bills generation.
+  chargeNote?: string
   // The permission resource the host is asked for.
   resource: string
   // The credential provider id it reads from the OpenCode credential store.
@@ -53,6 +72,22 @@ export type Flavour = {
 const SAVED_CHATGPT_ACCESS = "tok"
 const SAVED_IMAGES_KEY = "sk-images"
 const SAVED_NANO_KEY = "sk-nano"
+const SAVED_GEMINI_KEY = "gemini-saved-key"
+
+const bearer = { header: "Authorization", value: (secret: string) => `Bearer ${secret}` }
+
+// Codex, the OpenAI Images API and NanoGPT return base64 in data[].b64_json.
+const IMAGES_RESPONSE: ResponseShape = {
+  body: (entries) => ({ data: entries }),
+  entry: (base64) => ({ b64_json: base64 }),
+  broken: null,
+}
+
+// A successful response carrying these images, in the flavour's shape.
+export function imageResponse(flavour: Flavour, ...images: Uint8Array[]): Response {
+  const { body, entry } = flavour.response
+  return Response.json(body(images.map((bytes) => entry(Buffer.from(bytes).toString("base64")))))
+}
 
 const imagesReferences = (body: Record<string, unknown>) =>
   (body.images as Array<{ image_url: string }> | undefined)?.map((image) => image.image_url) ?? []
@@ -116,7 +151,8 @@ function imagesApiOperation(
     transparentArgs: { ...args, background: "transparent" },
     failure: `${label} images request failed: 500 upstream boom`,
     unusableResponse: `no image returned by ${label} images endpoint`,
-    savesGifAndSvg: false,
+    formats: ["png", "jpeg", "webp"],
+    formatRequests: {},
   }
 }
 
@@ -131,6 +167,19 @@ const OPENAI_NULLS = {
   svg_reasoning_effort: null,
 }
 const OPENAI_ABSENT_WHEN_NULL = ["frame_count", "frame_duration_ms", "svg", "preview"]
+const OPENAI_FORMATS: Pick<Operation, "formats" | "formatRequests"> = {
+  formats: ["png", "jpeg", "webp", "gif", "svg"],
+  formatRequests: {
+    gif: {
+      args: { output_format: "gif", frame_count: 4, frame_duration_ms: 150 },
+      sent: { output_format: "gif", frame_count: 4, frame_duration_ms: 150 },
+    },
+    svg: {
+      args: { output_format: "svg", svg_model: "author-model" },
+      sent: { output_format: "svg", svg: { model: "author-model" } },
+    },
+  },
+}
 const openaiFormatInvalid = (args: Record<string, unknown>): Operation["invalid"] => [
   ["an unknown output format", { ...args, output_format: "bmp" }, "at output_format"],
   ["size auto without GIF output", { ...args, size: "auto" }, "auto is accepted only with output_format gif"],
@@ -177,7 +226,7 @@ const openaiGeneration: Operation = {
   nulls: OPENAI_NULLS,
   nullBody: { background: "opaque", output_format: "png" },
   absentWhenNull: OPENAI_ABSENT_WHEN_NULL,
-  savesGifAndSvg: true,
+  ...OPENAI_FORMATS,
 }
 
 const openaiEdit: Operation = {
@@ -189,7 +238,7 @@ const openaiEdit: Operation = {
   nulls: { ...OPENAI_NULLS, mask: null },
   nullBody: { background: "opaque", output_format: "png" },
   absentWhenNull: [...OPENAI_ABSENT_WHEN_NULL, "mask"],
-  savesGifAndSvg: true,
+  ...OPENAI_FORMATS,
 }
 
 const NANO_URL = "https://api.nano-gpt.com/api/v1/images"
@@ -206,10 +255,64 @@ export const NANO_EDIT_ARGS = {
   images: ["ref.png"],
 }
 
+// The Gemini API returns images as inlineData parts of the first candidate, after any thought or tool parts.
+export const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent"
+const GEMINI_RESPONSE: ResponseShape = {
+  body: (parts) => ({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }] }),
+  entry: (base64) => ({ inlineData: { mimeType: "image/png", data: base64 } }),
+  broken: { inlineData: { mimeType: "image/png" } },
+}
+type InlinePart = { inlineData?: { mimeType: string; data: string }; imageMetadata?: { referenceType: string } }
+const geminiReferences = (body: Record<string, unknown>) =>
+  ((body.contents as Array<{ parts: InlinePart[] }>)[0].parts ?? []).flatMap(({ inlineData, imageMetadata }) =>
+    inlineData && imageMetadata?.referenceType !== "MASK"
+      ? [`data:${inlineData.mimeType};base64,${inlineData.data}`]
+      : [],
+  )
+const GEMINI_GENERATE_ARGS = { prompt: "a cat", out: "cat.png" }
+const GEMINI_EDIT_ARGS = { prompt: "make the cat orange", out: "cat.png", images: ["ref.png"] }
+const GEMINI_NULLS = {
+  model: null,
+  aspect_ratio: null,
+  resolution: null,
+  background: null,
+  output_format: null,
+  thinking_level: null,
+  preview: null,
+}
+const GEMINI_ABSENT = [
+  "preview",
+  "generationConfig.imageConfig",
+  "generationConfig.responseFormat",
+  "generationConfig.thinkingConfig",
+]
+const GEMINI_UNUSABLE = /Gemini API returned (no image|a response this plugin cannot use)/
+const GEMINI_FORMATS: Pick<Operation, "formats" | "formatRequests"> = {
+  formats: ["png", "jpeg", "svg"],
+  formatRequests: {
+    svg: { args: { output_format: "svg" }, sent: { generationConfig: { imageConfig: { task: "SVG_LAYERING" } } } },
+  },
+}
+const geminiOperation = (tool: string, args: Record<string, unknown>, invalid: Operation["invalid"]): Operation => ({
+  tool,
+  url: GEMINI_URL,
+  args,
+  invalid,
+  nulls: tool === "imageedit" ? { ...GEMINI_NULLS, mask: null, task: null } : GEMINI_NULLS,
+  nullBody: { generationConfig: { responseModalities: ["IMAGE"] } },
+  absentWhenNull: GEMINI_ABSENT,
+  transparentArgs: { ...args, background: "transparent" },
+  failure: "Gemini API request failed (HTTP 500): upstream boom.",
+  unusableResponse: GEMINI_UNUSABLE,
+  ...GEMINI_FORMATS,
+})
+
 export const FLAVOURS: Flavour[] = [
   {
     backend: "codex",
+    auth: bearer,
     authorization: `Bearer ${SAVED_CHATGPT_ACCESS}`,
+    response: IMAGES_RESPONSE,
     resource: "codex",
     provider: "openai",
     operations: [
@@ -232,7 +335,9 @@ export const FLAVOURS: Flavour[] = [
   },
   {
     backend: "openai-api",
+    auth: bearer,
     authorization: `Bearer ${SAVED_IMAGES_KEY}`,
+    response: IMAGES_RESPONSE,
     resource: "openai-api",
     provider: "openai-images",
     operations: [openaiGeneration, openaiEdit],
@@ -241,7 +346,10 @@ export const FLAVOURS: Flavour[] = [
   },
   {
     backend: "nano-gpt",
+    auth: bearer,
     authorization: `Bearer ${SAVED_NANO_KEY}`,
+    response: IMAGES_RESPONSE,
+    chargeNote: "NanoGPT may already have charged for this generation.",
     resource: "nano-gpt",
     provider: "nano-gpt-images",
     operations: [
@@ -268,7 +376,8 @@ export const FLAVOURS: Flavour[] = [
         },
         failure: "NanoGPT imagegen (nano-banana-pro) request failed: HTTP 500: upstream boom.",
         unusableResponse: NANO_UNUSABLE,
-        savesGifAndSvg: false,
+        formats: ["png", "jpeg", "webp"],
+        formatRequests: {},
       },
       {
         tool: "imageedit",
@@ -288,11 +397,36 @@ export const FLAVOURS: Flavour[] = [
         transparentArgs: { ...NANO_EDIT_ARGS, model: "openai/gpt-image-2.5/flare/edit", background: "transparent" },
         failure: "NanoGPT imageedit (nano-banana-pro-edit) request failed: HTTP 500: upstream boom.",
         unusableResponse: NANO_UNUSABLE,
-        savesGifAndSvg: false,
+        formats: ["png", "jpeg", "webp"],
+        formatRequests: {},
       },
     ],
     editReferences: nanoReferences,
     key: { variable: "OC_MULTI_IMAGEGEN_NANOGPT_API_KEY", saved: SAVED_NANO_KEY, label: "NanoGPT API" },
+  },
+  {
+    backend: "gemini-api",
+    auth: { header: "x-goog-api-key", value: (secret) => secret },
+    authorization: SAVED_GEMINI_KEY,
+    response: GEMINI_RESPONSE,
+    chargeNote: "Google may already have billed this generation.",
+    resource: "gemini-api",
+    provider: "google-images",
+    operations: [
+      geminiOperation("imagegen", GEMINI_GENERATE_ARGS, [
+        ["a missing prompt", { out: "cat.png" }, "at prompt"],
+        ["reference images", { ...GEMINI_GENERATE_ARGS, images: ["ref.png"] }, "use imageedit"],
+        ["an unknown argument", { ...GEMINI_GENERATE_ARGS, n: 4 }, "Unsupported argument: n"],
+      ]),
+      geminiOperation("imageedit", GEMINI_EDIT_ARGS, [
+        ["no reference image", { ...GEMINI_EDIT_ARGS, images: [] }, "needs at least one reference image"],
+        ["a missing reference list", { prompt: "p", out: "cat.png" }, "Missing images"],
+        ["too many references", { ...GEMINI_EDIT_ARGS, images: Array(15).fill("ref.png") }, "at most 14"],
+        ["an unknown argument", { ...GEMINI_EDIT_ARGS, n: 4 }, "Unsupported argument: n"],
+      ]),
+    ],
+    editReferences: geminiReferences,
+    key: { variable: "OC_MULTI_IMAGEGEN_GEMINI_API_KEY", saved: SAVED_GEMINI_KEY, label: "Google Gemini API" },
   },
 ]
 
@@ -409,6 +543,10 @@ export function createV2Context(options: V2Options = {}) {
     "nano-gpt-images": {
       connection: { type: "credential", id: "cred_3", method: "key" },
       credential: { type: "key", key: SAVED_NANO_KEY },
+    },
+    "google-images": {
+      connection: { type: "credential", id: "cred_4", method: "key" },
+      credential: { type: "key", key: SAVED_GEMINI_KEY },
     },
     ...options.integrations,
   }

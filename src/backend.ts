@@ -1,11 +1,12 @@
 import { codexBackend } from "./codex"
+import { geminiApiBackend } from "./gemini-api"
 import { nanoGptBackend } from "./nano-gpt"
 import { openaiApiBackend } from "./openai-api"
 import { opencodeBackend } from "./opencode"
 import type { Backend } from "./types"
 
 // Each load exposes only the selected backends' tools, arguments and limits.
-const BACKENDS: readonly Backend[] = [codexBackend, openaiApiBackend, nanoGptBackend, opencodeBackend]
+const BACKENDS: readonly Backend[] = [codexBackend, openaiApiBackend, nanoGptBackend, geminiApiBackend, opencodeBackend]
 const ids = BACKENDS.map((backend) => backend.id)
 const CHOICES = `${ids.slice(0, -1).join(", ")} or ${ids.at(-1)}`
 const BACKEND_VARIABLE = "OC_MULTI_IMAGEGEN_BACKEND"

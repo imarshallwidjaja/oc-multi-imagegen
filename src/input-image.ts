@@ -3,7 +3,7 @@ import * as path from "node:path"
 import { fileTypeFromBuffer } from "file-type"
 import { type BodyRefusal, readBoundedResponseBody, safeUrlLabel, validateHttpsUrl } from "./http-download"
 import { readImageDimensions } from "./image-format"
-import { pngHasAlphaChannel } from "./png-alpha"
+import { inspectPngAlpha, pngHasAlphaChannel } from "./png-alpha"
 import type { ReferenceRules } from "./types"
 
 // Where a call's reference entries come from: local paths resolve against `directory`, and each https URL is fetched
@@ -14,8 +14,10 @@ export type ReferenceSource = {
   signal: AbortSignal
 }
 
-// A call's inpainting mask entry and what the file must satisfy.
-export type MaskEntry = { entry: string; rules: ReferenceRules }
+// A call's inpainting mask entry, what the file must satisfy, and how its pixels mark the area to edit: an alpha mask
+// is a PNG with an alpha channel whose transparent pixels are edited; a binary mask is a PNG without any transparency
+// whose white pixels are edited.
+export type MaskEntry = { entry: string; kind: "alpha" | "binary"; rules: ReferenceRules }
 
 // A reference as the request sends it, with the bytes it was encoded from for checks that need the pixels' header.
 type LoadedReference = { dataUrl: string; bytes: Uint8Array }
@@ -157,13 +159,34 @@ async function readReferenceImage(
   return { dataUrl, bytes: buf }
 }
 
-// An inpainting mask must be a PNG with an alpha channel and the pixel size of the image it applies to, after the
+// The mask's own pixel rule for its kind. A binary mask is refused when any pixel could be transparent, including a
+// tRNS chunk or a PNG whose alpha cannot be measured, because the provider would read such pixels differently.
+function checkMaskKind(kind: MaskEntry["kind"], mask: Uint8Array): void {
+  if (kind === "alpha") {
+    if (!pngHasAlphaChannel(mask)) {
+      throw new Error("mask image must be a PNG with an alpha channel; transparent pixels mark the area to edit.")
+    }
+    return
+  }
+  const alpha = inspectPngAlpha(mask)
+  const rule = "white pixels mark the area to edit and black pixels the area to keep"
+  if (alpha.status === "unmeasured") {
+    throw new Error(
+      `mask image must be a PNG without transparency (${rule}), and its transparency could not be checked: ${alpha.reason}. Save it as a PNG without an alpha channel.`,
+    )
+  }
+  if (alpha.status === "measured" && alpha.opaquePixels !== alpha.totalPixels) {
+    throw new Error(
+      `mask image must be a PNG without transparency (${rule}); ${alpha.totalPixels - alpha.opaquePixels} of its ${alpha.totalPixels} pixels are transparent or semi-transparent.`,
+    )
+  }
+}
+
+// An inpainting mask must satisfy its kind's pixel rule and have the pixel size of the image it applies to, after the
 // image's EXIF orientation: orientations 5 to 8 swap width and height. Checked before any request, since the provider
 // would bill or reject a mismatch.
-function checkMask(mask: Uint8Array, image: Uint8Array): void {
-  if (!pngHasAlphaChannel(mask)) {
-    throw new Error("mask image must be a PNG with an alpha channel; transparent pixels mark the area to edit.")
-  }
+function checkMask(kind: MaskEntry["kind"], mask: Uint8Array, image: Uint8Array): void {
+  checkMaskKind(kind, mask)
   const size = (bytes: Uint8Array) => {
     try {
       const { width, height, orientation = 1 } = readImageDimensions(bytes)
@@ -238,6 +261,6 @@ export async function readReferenceImages(
   if (!mask) return { references }
   if (!firstImage) throw new Error("a mask needs a first reference image to apply to.")
   const loadedMask = await readReferenceImage(mask.entry, source, mask.rules)
-  checkMask(loadedMask.bytes, firstImage)
+  checkMask(mask.kind, loadedMask.bytes, firstImage)
   return { references, mask: loadedMask.dataUrl }
 }

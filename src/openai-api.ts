@@ -426,7 +426,7 @@ export const openaiApiImageedit = {
   referenceRules: () => ({ mimeTypes: REFERENCE_MIME_TYPES, maxDataUrlLength: MAX_DATA_URL_LENGTH }),
   mask: (args) =>
     args.mask
-      ? { entry: args.mask, rules: { mimeTypes: ["image/png"], maxDataUrlLength: MAX_DATA_URL_LENGTH } }
+      ? { entry: args.mask, kind: "alpha", rules: { mimeTypes: ["image/png"], maxDataUrlLength: MAX_DATA_URL_LENGTH } }
       : undefined,
   request: (credential, args, references, signal, mask?) =>
     post(EDITS_ENDPOINT, credential, args, signal, {

@@ -107,8 +107,9 @@ export type EditToolSpec<S extends EditSchema, C extends CredentialSpec> = Image
   operation: "edit"
   // What each reference of this call must satisfy, checked when the files are read.
   referenceRules: (args: z.output<S>) => ReferenceRules
-  // For a tool with an inpainting mask: the call's mask entry, if any, and what the file must satisfy. The flow loads
-  // it like a reference and checks it is a PNG with alpha and the pixel size of the first image.
+  // For a tool with an inpainting mask: the call's mask entry, if any, its kind and what the file must satisfy. The
+  // flow loads it like a reference and checks its kind's pixel rule (an alpha mask has an alpha channel, a binary mask
+  // has no transparency) and the pixel size of the first image.
   mask?: (args: z.output<S>) => MaskEntry | undefined
   // Sends one request with the references, and the mask data URL when the call has one.
   request: (

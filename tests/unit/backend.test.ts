@@ -16,6 +16,7 @@ describe("backend tools", () => {
     expect(names("codex")).toEqual(["imagegen", "imageedit", "imagegen_models"])
     expect(names("openai-api")).toEqual(["imagegen", "imageedit", "imagegen_models"])
     expect(names("nano-gpt")).toEqual(["imagegen", "imageedit", "imagegen_models"])
+    expect(names("gemini-api")).toEqual(["imagegen", "imageedit", "imagegen_models"])
     expect(names("opencode")).toEqual(["imagegen", "imageedit", "imagegen_models"])
   })
 
@@ -23,6 +24,7 @@ describe("backend tools", () => {
     ["codex", { imagegen: "PNG, JPEG or WebP", imageedit: "PNG, JPEG or WebP" }],
     ["openai-api", { imagegen: "PNG, JPEG, WebP, GIF or SVG", imageedit: "PNG, JPEG, WebP, GIF or SVG" }],
     ["nano-gpt", { imagegen: "PNG, JPEG or WebP", imageedit: "PNG, JPEG or WebP" }],
+    ["gemini-api", { imagegen: "PNG, JPEG or SVG", imageedit: "PNG, JPEG or SVG" }],
     ["opencode", { imagegen: "PNG, JPEG or WebP", imageedit: "PNG, JPEG or WebP" }],
   ])("each %s image tool's out argument names the formats it saves", (backend, expected) => {
     const images = toolsOf(backend).filter((tool) => tool.kind === "image")
@@ -42,6 +44,7 @@ describe("backend tools", () => {
     codex: "ChatGPT OAuth",
     "openai-api": "OpenAI Images API key",
     "nano-gpt": "NanoGPT API key",
+    "gemini-api": "Google Gemini API key",
     opencode: "OpenCode provider connection",
   }
   const codexUnverified =
@@ -63,13 +66,22 @@ describe("backend tools", () => {
       ],
     },
     "nano-gpt": { imagegen: [nanoNoRetry], imageedit: [nanoNoRetry] },
+    "gemini-api": {
+      imagegen: ["Do not repeat the call unchanged.", "embeds raster layers or web-font imports"],
+      imageedit: [
+        "Do not repeat the call unchanged.",
+        "opposite of an alpha mask, where transparent pixels mark the edit",
+        'task upscale (prompt "")',
+      ],
+      imagegen_models: ["no key, permission prompt, network request or cost"],
+    },
     opencode: {
       imagegen: nativeCues,
       imageedit: ['marks edit: yes (in Code Mode, one whose operations includes "edit")', ...nativeCues],
       imagegen_models: ['edit: yes in direct text, or operations includes "edit" in Code Mode', "permission"],
     },
   }
-  test.each(["codex", "openai-api", "nano-gpt", "opencode"] as const)(
+  test.each(["codex", "openai-api", "nano-gpt", "gemini-api", "opencode"] as const)(
     "each %s tool description is one line with its critical rules",
     (backend) => {
       for (const tool of toolsOf(backend)) {
@@ -131,11 +143,11 @@ describe("selectBackends", () => {
   }
 
   test.each([undefined, null, {}, { disabledProviders: [] }])("permits all providers for %p", (options) => {
-    expect(ids(options)).toEqual(["codex", "openai-api", "nano-gpt", "opencode"])
+    expect(ids(options)).toEqual(["codex", "openai-api", "nano-gpt", "gemini-api", "opencode"])
   })
 
   test("exclusions narrow default, ordered and environment selections", () => {
-    const disabledProviders = ["nano-gpt", "codex"]
+    const disabledProviders = ["nano-gpt", "codex", "gemini-api"]
     expect(ids({ disabledProviders })).toEqual(["openai-api", "opencode"])
     expect(ids({ backends: ["opencode", "codex", "openai-api"], disabledProviders })).toEqual([
       "opencode",
@@ -146,10 +158,13 @@ describe("selectBackends", () => {
     expect(failure({ disabledProviders: ["opencode"] })).toContain("no image providers")
   })
 
-  test.each(["codex", "openai-api", "nano-gpt", "opencode"])("selects %s from the variable", (backend) => {
-    process.env.OC_MULTI_IMAGEGEN_BACKEND = backend
-    expect(ids({})).toEqual([backend])
-  })
+  test.each(["codex", "openai-api", "nano-gpt", "gemini-api", "opencode"])(
+    "selects %s from the variable",
+    (backend) => {
+      process.env.OC_MULTI_IMAGEGEN_BACKEND = backend
+      expect(ids({})).toEqual([backend])
+    },
+  )
 
   test.each([
     ["", "is empty"],
@@ -160,7 +175,9 @@ describe("selectBackends", () => {
   ])("fails for the value %j without repeating it", (value, reason) => {
     process.env.OC_MULTI_IMAGEGEN_BACKEND = value
     const error = failure(undefined)
-    expect(error).toContain(`OC_MULTI_IMAGEGEN_BACKEND ${reason}. Use codex, openai-api, nano-gpt or opencode`)
+    expect(error).toContain(
+      `OC_MULTI_IMAGEGEN_BACKEND ${reason}. Use codex, openai-api, nano-gpt, gemini-api or opencode`,
+    )
     if (value === "dall-e") expect(error).not.toContain(value)
   })
 

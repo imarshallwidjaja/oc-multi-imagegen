@@ -7,7 +7,15 @@ import { selectBackends } from "../../src/backend"
 import { MAX_PREVIEW_BYTES } from "../../src/output-image"
 import { loadPackagedSkill, SKILL_FILE } from "../../src/skill"
 import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, SVG_BUFFER, WEBP_BUFFER } from "./fixtures"
-import { CHATGPT_BROWSER_CREDENTIAL, ENVIRONMENT_KEY, FLAVOURS, type Flavour, loadV2Tool, SHARED_SIZE } from "./hosts"
+import {
+  CHATGPT_BROWSER_CREDENTIAL,
+  ENVIRONMENT_KEY,
+  FLAVOURS,
+  type Flavour,
+  imageResponse,
+  loadV2Tool,
+  SHARED_SIZE,
+} from "./hosts"
 
 isolateEnvironment()
 const originalFetch = globalThis.fetch
@@ -22,10 +30,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function stubFetch() {
-  const fetchMock = mock(
-    async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: PNG_BASE64 }] })),
-  )
+// Answers every request with one PNG in the flavour's response shape; Codex's by default.
+function stubFetch(flavour: Flavour = FLAVOURS[0]) {
+  const fetchMock = mock(async (_url: string, _init: RequestInit) => imageResponse(flavour, PNG_BUFFER))
   globalThis.fetch = fetchMock as unknown as typeof fetch
   return fetchMock
 }
@@ -155,6 +162,7 @@ describe("OpenCode 2 backend selection", () => {
     expect(namespaces[0].description).toContain("openai-api")
     expect(namespaces[0].description).toContain("codex")
     expect(namespaces[0].description).not.toContain("nano-gpt")
+    expect(namespaces[0].description).not.toContain("gemini-api")
     expect(registered.map((tool) => [tool.options.namespace, tool.name, tool.options.permission])).toEqual([
       ["image", "imagegen", "imagegen"],
       ["image", "imageedit", "imageedit"],
@@ -171,10 +179,10 @@ describe("OpenCode 2 backend selection", () => {
   test("registers the integration of every selected key backend", async () => {
     const { integrations } = await loadV2Tool({
       directory: dir,
-      pluginOptions: { backends: ["codex", "openai-api", "nano-gpt"] },
+      pluginOptions: { backends: ["codex", "openai-api", "nano-gpt", "gemini-api"] },
     })
 
-    expect([...integrations.keys()]).toEqual(["openai-images", "nano-gpt-images"])
+    expect([...integrations.keys()]).toEqual(["openai-images", "nano-gpt-images", "google-images"])
   })
 
   test("each of several backends asks for permission on its own resource and uses its own credential", async () => {
@@ -253,7 +261,7 @@ describe("shared image providers", () => {
       const schema = z.toJSONSchema(tool.input, { io: "input" })
       expect(schema).toMatchObject({ type: "object", additionalProperties: false })
       const fields = schema.properties ?? {}
-      expect(fields.provider).toMatchObject({ enum: ["codex", "openai-api", "nano-gpt", "opencode"] })
+      expect(fields.provider).toMatchObject({ enum: ["codex", "openai-api", "nano-gpt", "gemini-api", "opencode"] })
       for (const field of Object.values(fields)) {
         expect(typeof field === "object" && field.description).toEqual(expect.stringMatching(/\S/))
       }
@@ -290,11 +298,23 @@ describe("shared image providers", () => {
         expect(typeof fields.images === "object" && fields.images.description).toContain(
           "For svg from a reference with a transparent background, keep the background clear unless the operator asks for one: say so in the prompt of each call, corrections included",
         )
-      } else expect(fields).not.toHaveProperty("mask")
-      for (const name of ["complexity", "output_compression", "aspect_ratio", "aspect", "resolution", "seed"]) {
+        expect(fields).toHaveProperty("task")
+      } else {
+        expect(fields).not.toHaveProperty("mask")
+        expect(fields).not.toHaveProperty("task")
+      }
+      for (const name of [
+        "complexity",
+        "output_compression",
+        "aspect_ratio",
+        "aspect",
+        "resolution",
+        "seed",
+        "thinking_level",
+      ]) {
         expect(fields).toHaveProperty(name)
       }
-      for (const cue of ["codex", "openai-api", "nano-gpt", "opencode"]) {
+      for (const cue of ["codex", "openai-api", "nano-gpt", "gemini-api", "opencode"]) {
         expect(typeof fields.model === "object" && fields.model.description).toContain(cue)
       }
     }
@@ -321,7 +341,7 @@ describe("shared image providers", () => {
     const network = stubFetch()
     const { calls, toolNamed, run } = await loadV2Tool({
       directory: dir,
-      integrations: { "openai-images": {}, "nano-gpt-images": {} },
+      integrations: { "openai-images": {}, "nano-gpt-images": {}, "google-images": {} },
     })
     await expect(run(input, undefined, undefined, tool)).rejects.toThrow(reason)
     expect(toolNamed(tool).input.safeParse(input).success).toBe(false)
@@ -333,14 +353,25 @@ describe("shared image providers", () => {
     const { calls, integrations, run, models } = await loadV2Tool({
       pluginOptions: { disabledProviders: ["openai-api", "opencode"] },
     })
-    expect([...integrations.keys()]).toEqual(["nano-gpt-images"])
+    expect([...integrations.keys()]).toEqual(["nano-gpt-images", "google-images"])
     const { content } = await run({}, undefined, undefined, "imagegen_models")
     expect(content).not.toContain("openai-api")
     expect(content).not.toContain("opencode")
     await expect(run({ ...base, provider: "openai-api" })).rejects.toThrow("provider")
     await expect(run({ provider: "opencode" }, undefined, undefined, "imagegen_models")).rejects.toThrow("provider")
-    expect((await models({ all: true })).output.providers.map((p) => p.provider)).toEqual(["codex", "nano-gpt"])
-    expect(calls.active).toEqual(["openai", "nano-gpt-images", "openai", "nano-gpt-images"])
+    expect((await models({ all: true })).output.providers.map((p) => p.provider)).toEqual([
+      "codex",
+      "nano-gpt",
+      "gemini-api",
+    ])
+    expect(calls.active).toEqual([
+      "openai",
+      "nano-gpt-images",
+      "google-images",
+      "openai",
+      "nano-gpt-images",
+      "google-images",
+    ])
     expect(calls.assert).toEqual([])
   })
 
@@ -363,6 +394,7 @@ describe("shared image providers", () => {
         ["codex", "local", 1],
         ["openai-api", "unchecked", 0],
         ["nano-gpt", "local", 13],
+        ["gemini-api", "local", 1],
         ["opencode", "unchecked", 0],
       ])
       expect(output.next).toContain("all")
@@ -372,6 +404,7 @@ describe("shared image providers", () => {
     expect(first).toContain("codex: provisional")
     expect(first).toContain("openai-api: missing")
     expect(first).toContain("nano-gpt: needs_auth")
+    expect(first).toContain("gemini-api: saved key")
     expect(first).toContain("opencode: unchecked")
     expect(first).toContain('imagegen_models({ provider: "opencode" })')
     expect(first).not.toContain("PRIVATE")
@@ -395,7 +428,7 @@ describe("shared image providers", () => {
     const { calls, run } = await loadV2Tool({
       connection: { type: "credential", method: "key" },
       credential: { type: "key", key: "chat-only" },
-      integrations: { "openai-images": {}, "nano-gpt-images": {} },
+      integrations: { "openai-images": {}, "nano-gpt-images": {}, "google-images": {} },
     })
     const { content } = await run({}, undefined, undefined, "imagegen_models")
     expect(content).toContain("codex: incompatible")
@@ -427,6 +460,7 @@ describe("shared image providers", () => {
       ["codex", "local", 1],
       ["openai-api", "live", 1],
       ["nano-gpt", "local", 13],
+      ["gemini-api", "local", 1],
       ["opencode", "live", 0],
     ])
     expect(output.providers[0].status).toBe("provisional")
@@ -444,7 +478,7 @@ describe("shared image providers", () => {
     const network = stubFetch()
     const { models, calls } = await loadV2Tool({
       connection: undefined,
-      integrations: { "openai-images": {}, "nano-gpt-images": {} },
+      integrations: { "openai-images": {}, "nano-gpt-images": {}, "google-images": {} },
       hostImageApi: false,
     })
     const { providers } = (await models({ all: true })).output
@@ -452,6 +486,7 @@ describe("shared image providers", () => {
       ["missing", 1],
       ["missing", 0],
       ["missing", 13],
+      ["missing", 1],
       ["unavailable", 0],
     ])
     expect([...calls.assert, ...calls.resolve, ...calls.modelList]).toEqual([])
@@ -467,7 +502,7 @@ describe("shared image providers", () => {
       },
     })
     const result = await models({ all: true })
-    expect(result.output.providers.map((p) => p.source)).toEqual(["local", "failed", "local", "failed"])
+    expect(result.output.providers.map((p) => p.source)).toEqual(["local", "failed", "local", "local", "failed"])
     expect(JSON.stringify(result)).not.toContain("PRIVATE")
     expect(network).toHaveBeenCalledTimes(1)
     const failing = await loadV2Tool({
@@ -802,7 +837,7 @@ describe("OpenCode 2 execution", () => {
   test.each(operationRows)(
     "asks for the permission named like the %s backend's %s tool on that backend's resource, so a grant for one backend does not cover another",
     async (_backend, name, flavour, operation) => {
-      stubFetch()
+      stubFetch(flavour)
       await Bun.write(path.join(dir, "ref.png"), PNG_BUFFER)
       const { calls, run, toolNamed } = await loadV2Tool({ directory: dir })
 
@@ -829,7 +864,7 @@ describe("OpenCode 2 execution", () => {
     "rethrows the host's denial for the %s backend's %s tool before resolving credentials or reading the session, and the skill stays registered",
     async (_backend, name, flavour, operation) => {
       for (const { key } of FLAVOURS) if (key) process.env[key.variable] = ENVIRONMENT_KEY
-      const fetchMock = stubFetch()
+      const fetchMock = stubFetch(flavour)
       const { calls, denyPermission, run, skills } = await loadV2Tool({ directory: dir })
       const denial = new Error("denied by the host")
       denyPermission(denial)
@@ -994,9 +1029,9 @@ const keyFlavours = FLAVOURS.filter((flavour) => flavour.key)
 describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (flavour) => {
   const { variable, saved, label } = flavour.key as NonNullable<Flavour["key"]>
   const operation = flavour.operations[0]
-  const savedAuthorization = `Bearer ${saved}`
+  const savedAuthorization = flavour.auth.value(saved)
   const authorizations = (fetchMock: ReturnType<typeof stubFetch>) =>
-    fetchMock.mock.calls.map(([, init]) => (init.headers as Record<string, string>).Authorization)
+    fetchMock.mock.calls.map(([, init]) => (init.headers as Record<string, string>)[flavour.auth.header])
 
   function runWith(options: Parameters<typeof loadV2Tool>[0] = {}) {
     return loadV2Tool({ directory: dir, backend: flavour.backend, ...options })
@@ -1005,7 +1040,7 @@ describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (
     loaded.run(operation.args, undefined, undefined, name)
 
   test(`resolves only the ${flavour.provider} connection, on every call, and sends its key`, async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stubFetch(flavour)
     const loaded = await runWith()
 
     await run(loaded)
@@ -1018,7 +1053,7 @@ describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (
   })
 
   test("never falls back to the OpenAI sign-in", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stubFetch(flavour)
     const loaded = await runWith({ integrations: { [flavour.provider]: { connection: undefined } } })
 
     await expect(run(loaded)).rejects.toThrow(
@@ -1031,7 +1066,7 @@ describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (
 
   test(`resolves ${variable} through the host as an environment connection, not the saved key`, async () => {
     process.env[variable] = ENVIRONMENT_KEY
-    const fetchMock = stubFetch()
+    const fetchMock = stubFetch(flavour)
     const loaded = await runWith()
 
     await run(loaded)
@@ -1040,12 +1075,12 @@ describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (
     // connection itself and leaves the saved one alone.
     expect(loaded.calls.active).toEqual([])
     expect(loaded.calls.resolve).toEqual([{ type: "env", name: variable }])
-    expect(authorizations(fetchMock)).toEqual([`Bearer ${ENVIRONMENT_KEY}`])
+    expect(authorizations(fetchMock)).toEqual([flavour.auth.value(ENVIRONMENT_KEY)])
   })
 
   test("a present variable that the host cannot resolve fails without looking up the saved key", async () => {
     process.env[variable] = ENVIRONMENT_KEY
-    const fetchMock = stubFetch()
+    const fetchMock = stubFetch(flavour)
     const failure = new Error("host environment lookup failed")
     const loaded = await runWith({ resolveError: failure })
 
@@ -1063,7 +1098,7 @@ describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (
       `is not an API key. Add an API key to the ${flavour.provider} integration.`,
     ],
   ])("fails clearly for %s", async (_name, credential, message) => {
-    const fetchMock = stubFetch()
+    const fetchMock = stubFetch(flavour)
     const connection = { type: "credential", id: "cred_x", method: "key" }
     const loaded = await runWith({ integrations: { [flavour.provider]: { connection, credential } } })
 
@@ -1075,7 +1110,7 @@ describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (
     ["active", new Error("connection store unavailable")],
     ["resolve", new Error("could not read the connection")],
   ])("propagates a %s lookup failure unchanged", async (stage, failure) => {
-    const fetchMock = stubFetch()
+    const fetchMock = stubFetch(flavour)
     const loaded = await runWith(stage === "active" ? { activeError: failure } : { resolveError: failure })
 
     await expect(run(loaded)).rejects.toBe(failure)

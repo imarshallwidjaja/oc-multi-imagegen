@@ -7,7 +7,7 @@ import type { ImageCredential, KeyCredential } from "../../src/credential"
 import { readReferenceImages } from "../../src/input-image"
 import { openaiApiBackend, openaiApiImageedit, openaiApiImagegen, openaiApiModels } from "../../src/openai-api"
 import { lookUpOpenAiModels } from "../../src/openai-models"
-import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, solidPng } from "./fixtures"
+import { isolateEnvironment, JPEG_BUFFER, orientedJpeg, PNG_BASE64, PNG_BUFFER, solidPng } from "./fixtures"
 import { loadV2Tool } from "./hosts"
 
 isolateEnvironment()
@@ -1045,31 +1045,6 @@ describe("OpenAI Images API reference images", () => {
     expect(pulled).toBeLessThan(16 * 1024 * 1024)
   })
 })
-
-// A baseline JPEG header whose EXIF orientation is `orientation` and whose frame is coded `width` x `height`: enough for
-// type detection and header dimensions, without image data.
-function orientedJpeg(width: number, height: number, orientation: number): Buffer {
-  const segment = (marker: number, data: Buffer) => {
-    const header = Buffer.from([0xff, marker, 0, 0])
-    header.writeUInt16BE(data.length + 2, 2)
-    return Buffer.concat([header, data])
-  }
-  // A big-endian TIFF header and one IFD entry: tag 0x0112 (orientation), type SHORT, one value.
-  const exif = Buffer.from([
-    ...Buffer.from("Exif\0\0", "ascii"),
-    ...[0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08],
-    ...[0x00, 0x01],
-    ...[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, orientation, 0x00, 0x00],
-    ...[0x00, 0x00, 0x00, 0x00],
-  ])
-  const frame = Buffer.from([8, height >> 8, height & 0xff, width >> 8, width & 0xff, 1, 1, 0x11, 0])
-  return Buffer.concat([
-    Buffer.from([0xff, 0xd8]),
-    segment(0xe1, exif),
-    segment(0xc0, frame),
-    Buffer.from([0xff, 0xd9]),
-  ])
-}
 
 describe("OpenAI Images API inpainting mask", () => {
   let dir: string

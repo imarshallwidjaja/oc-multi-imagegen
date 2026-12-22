@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { type ReferenceSource, readReferenceImages } from "../../src/input-image"
-import { pngDataUrl as dataUrl, PNG_BUFFER as PNG } from "./fixtures"
+import { pngDataUrl as dataUrl, orientedJpeg, PNG_BUFFER as PNG, pngChunk, rawPng, solidPng } from "./fixtures"
 
 let dir: string
 const originalFetch = globalThis.fetch
@@ -478,5 +478,71 @@ describe("readReferenceImages from https URLs", () => {
     await expect(readReferenceImages(["https://cdn.example.com/ref.png"], source)).rejects.toBe(reason)
     expect(events).toEqual([])
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+// The kinds of inpainting mask: alpha (transparent pixels mark the edit, as the OpenAI Images API takes it) and binary
+// (white pixels mark the edit and no pixel may be transparent, as the Gemini API takes it). Both must match the first
+// image's EXIF-oriented size.
+describe("readReferenceImages with a mask", () => {
+  const PNG_ONLY = { mimeTypes: ["image/png"] }
+  async function loadMask(kind: "alpha" | "binary", mask: Buffer, image: Buffer = solidPng(4, 2)) {
+    await writeFile(path.join(dir, "image"), image)
+    await writeFile(path.join(dir, "mask.png"), mask)
+    return readReferenceImages(["image"], sourceFor(dir).source, {}, { entry: "mask.png", kind, rules: PNG_ONLY })
+  }
+
+  test.each([
+    ["an RGB PNG", solidPng(4, 2)],
+    ["a grayscale PNG", rawPng(4, 2, 0, [255])],
+    ["an RGBA PNG whose every pixel is opaque", solidPng(4, 2, 255)],
+    ["a palette PNG without tRNS", rawPng(4, 2, 3, [0], { chunks: [pngChunk("PLTE", Buffer.from([255, 255, 255]))] })],
+  ])("accepts %s as a binary mask and returns it as a data URL", async (_name, mask) => {
+    expect((await loadMask("binary", mask)).mask).toBe(dataUrl(mask))
+  })
+
+  test.each([
+    ["fully transparent pixels", solidPng(4, 2, 0), "8 of its 8 pixels are transparent or semi-transparent"],
+    ["semi-transparent pixels", solidPng(4, 2, 128), "8 of its 8 pixels are transparent or semi-transparent"],
+    [
+      "a tRNS chunk",
+      rawPng(4, 2, 2, [0, 0, 0], { chunks: [pngChunk("tRNS", Buffer.from([0, 0, 0, 0, 0, 0]))] }),
+      "could not be checked: tRNS transparency is not measured",
+    ],
+    [
+      "interlaced alpha it cannot measure",
+      rawPng(1, 1, 6, [255, 255, 255, 255], { interlace: 1 }),
+      "could not be checked: interlaced PNG",
+    ],
+  ])("refuses a binary mask with %s", async (_name, mask, reason) => {
+    const image = mask.readUInt32BE(16) === 1 ? solidPng(1, 1) : solidPng(4, 2)
+    const error = await loadMask("binary", mask, image).catch((caught: Error) => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toStartWith("mask image must be a PNG without transparency")
+    expect((error as Error).message).toContain(reason)
+  })
+
+  test("refuses a binary mask of another size than the first image", async () => {
+    await expect(loadMask("binary", solidPng(2, 2))).rejects.toThrow(
+      "mask is 2x2 pixels but the first image is 4x2; they must match.",
+    )
+  })
+
+  test("compares a binary mask with a JPEG's size after its EXIF orientation", async () => {
+    // Coded 4x2 and rotated by orientation 6, so the image displays as 2x4.
+    const rotated = orientedJpeg(4, 2, 6)
+
+    expect((await loadMask("binary", solidPng(2, 4), rotated)).mask).toBe(dataUrl(solidPng(2, 4)))
+    await expect(loadMask("binary", solidPng(4, 2), rotated)).rejects.toThrow(
+      "mask is 4x2 pixels but the first image is 2x4; they must match.",
+    )
+  })
+
+  test("keeps the alpha kind's rule: an alpha channel is required and transparency is accepted", async () => {
+    expect((await loadMask("alpha", solidPng(4, 2, 0))).mask).toBe(dataUrl(solidPng(4, 2, 0)))
+    await expect(loadMask("alpha", solidPng(4, 2))).rejects.toThrow(
+      "mask image must be a PNG with an alpha channel; transparent pixels mark the area to edit.",
+    )
   })
 })

@@ -16,10 +16,10 @@ import {
   solidPng,
   WEBP_BUFFER,
 } from "./fixtures"
-import { v2Harness as create, ENVIRONMENT_KEY, FLAVOURS, type Flavour } from "./hosts"
+import { v2Harness as create, ENVIRONMENT_KEY, FLAVOURS, type Flavour, imageResponse } from "./hosts"
 
 // Exercise each tool that calls its provider over HTTP through the plugin.
-// Wire-level request details live in codex.test.ts, openai-api.test.ts and nano-gpt.test.ts.
+// Wire-level request details live in codex.test.ts, openai-api.test.ts, nano-gpt.test.ts and gemini-api.test.ts.
 isolateEnvironment()
 const originalFetch = globalThis.fetch
 let dir: string
@@ -57,9 +57,14 @@ const listed = async () => (await readdir(dir)).filter((name) => name !== "ref.p
 describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _tool, flavour, operation) => {
   const args = operation.args
   const createHarness = (directory: string) => create(directory, flavour, operation.tool)
+  const stub = (respond: Parameters<typeof stubFetch>[0] = () => imageResponse(flavour, PNG_BUFFER)) =>
+    stubFetch(respond)
+  const respondWith = (bytes: Uint8Array) => () => imageResponse(flavour, bytes)
+  const { body, entry, broken } = flavour.response
+  const { formats } = operation
 
   test("saves the generated image under the host directory and reports it", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await createHarness(dir)
 
     const result = await harness.execute(args)
@@ -74,12 +79,11 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
     })
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe(operation.url)
-    expect((init.headers as Record<string, string>).Authorization).toBe(flavour.authorization)
+    expect((init.headers as Record<string, string>)[flavour.auth.header]).toBe(flavour.authorization)
   })
 
   test("saves all returned files in order and reports each file's actual format and dimensions", async () => {
-    const data = [PNG_BUFFER, JPEG_BUFFER].map((bytes) => ({ b64_json: bytes.toString("base64") }))
-    const fetchMock = stubFetch(() => Response.json({ data }))
+    const fetchMock = stub(() => imageResponse(flavour, PNG_BUFFER, JPEG_BUFFER))
     const harness = await createHarness(dir)
     const result = await harness.execute(args)
 
@@ -92,14 +96,14 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   })
 
   test("keeps valid siblings around invalid fields, base64 and headers without exposing payloads", async () => {
-    const data = [
-      null,
-      { b64_json: PNG_BASE64 },
-      { b64_json: `${PNG_BASE64}!SECRET` },
-      { b64_json: PNG_BUFFER.subarray(0, 16).toString("base64") },
-      { b64_json: JPEG_BUFFER.toString("base64") },
+    const entries = [
+      broken,
+      entry(PNG_BASE64),
+      entry(`${PNG_BASE64}!SECRET`),
+      entry(PNG_BUFFER.subarray(0, 16).toString("base64")),
+      entry(JPEG_BUFFER.toString("base64")),
     ]
-    const fetchMock = stubFetch(() => Response.json({ data }))
+    const fetchMock = stub(() => Response.json(body(entries)))
     const harness = await createHarness(dir)
     const error = await rejectionOf(harness.execute(args))
 
@@ -115,7 +119,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   })
 
   test("versions the output path when it already exists", async () => {
-    stubFetch()
+    stub()
     const harness = await createHarness(dir)
     await harness.execute(args)
 
@@ -127,14 +131,18 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
     expect(await readFile(path.join(dir, "cat.png"))).toEqual(PNG_BUFFER)
   })
 
-  test.each([
-    ["PNG", PNG_BUFFER, "png", "1x1"],
-    ["JPEG", JPEG_BUFFER, "jpg", "3x2"],
-    ["WebP", WEBP_BUFFER, "webp", "3x2"],
-    ["WebP", LOSSLESS_WEBP_BUFFER, "webp", "3x2"],
-    ["WebP", LOSSY_WEBP_BUFFER, "webp", "3x2"],
-  ] as const)("saves native %s bytes with matching extension and dimensions", async (format, bytes, ext, size) => {
-    stubFetch(() => imagesResponse(bytes.toString("base64")))
+  test.each(
+    (
+      [
+        ["PNG", PNG_BUFFER, "png", "1x1", "png"],
+        ["JPEG", JPEG_BUFFER, "jpg", "3x2", "jpeg"],
+        ["WebP", WEBP_BUFFER, "webp", "3x2", "webp"],
+        ["WebP", LOSSLESS_WEBP_BUFFER, "webp", "3x2", "webp"],
+        ["WebP", LOSSY_WEBP_BUFFER, "webp", "3x2", "webp"],
+      ] as const
+    ).filter(([, , , , format]) => formats.includes(format)),
+  )("saves native %s bytes with matching extension and dimensions", async (format, bytes, ext, size) => {
+    stub(respondWith(bytes))
     const harness = await createHarness(dir)
 
     const result = await harness.execute({ ...args, out: "nested/image" })
@@ -147,18 +155,22 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
     expect(result.message).not.toContain("already existed")
   })
 
-  test.each([
-    ["image.jpg", PNG_BUFFER, "image.png"],
-    ["image.jpeg", WEBP_BUFFER, "image.webp"],
-    ["image.PNG", JPEG_BUFFER, "image.jpg"],
-    ["image.webp", PNG_BUFFER, "image.png"],
-    ["image.JPEG", JPEG_BUFFER, "image.JPEG"],
-    ["image.JPG", JPEG_BUFFER, "image.JPG"],
-    ["image.PNG", PNG_BUFFER, "image.PNG"],
-    ["image.WEBP", WEBP_BUFFER, "image.WEBP"],
-    ["image.data", JPEG_BUFFER, "image.data.jpg"],
-  ] as const)("adjusts or preserves %s according to the bytes", async (out, bytes, target) => {
-    stubFetch(() => imagesResponse(bytes.toString("base64")))
+  test.each(
+    (
+      [
+        ["image.jpg", PNG_BUFFER, "image.png", ["png"]],
+        ["image.jpeg", WEBP_BUFFER, "image.webp", ["webp"]],
+        ["image.PNG", JPEG_BUFFER, "image.jpg", ["jpeg"]],
+        ["image.webp", PNG_BUFFER, "image.png", ["png", "webp"]],
+        ["image.JPEG", JPEG_BUFFER, "image.JPEG", ["jpeg"]],
+        ["image.JPG", JPEG_BUFFER, "image.JPG", ["jpeg"]],
+        ["image.PNG", PNG_BUFFER, "image.PNG", ["png"]],
+        ["image.WEBP", WEBP_BUFFER, "image.WEBP", ["webp"]],
+        ["image.data", JPEG_BUFFER, "image.data.jpg", ["jpeg"]],
+      ] as const
+    ).filter(([, , , needs]) => needs.every((format) => formats.includes(format))),
+  )("adjusts or preserves %s according to the bytes", async (out, bytes, target) => {
+    stub(respondWith(bytes))
     await Bun.write(path.join(dir, "session/ref.png"), PNG_BUFFER)
     const harness = await createHarness(path.join(dir, "session"))
 
@@ -171,7 +183,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   })
 
   test("versions the format-adjusted target, distinguishing extension adjustment from collision", async () => {
-    stubFetch(() => imagesResponse(JPEG_BUFFER.toString("base64")))
+    stub(respondWith(JPEG_BUFFER))
     const harness = await createHarness(dir)
     // The requested path and both earlier JPEG targets belong to existing outputs.
     for (const file of ["cat.png", "cat.jpg", "cat-v2.jpg"]) await Bun.write(path.join(dir, file), PNG_BUFFER)
@@ -189,46 +201,48 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   })
 
   test("an existing requested path alone does not cause collision versioning after extension adjustment", async () => {
-    stubFetch(() => imagesResponse(WEBP_BUFFER.toString("base64")))
+    stub(respondWith(JPEG_BUFFER))
     const harness = await createHarness(dir)
     await Bun.write(path.join(dir, "cat.png"), PNG_BUFFER)
 
     const result = await harness.execute(args)
 
-    expect(result.out).toBe(path.join(dir, "cat.webp"))
+    expect(result.out).toBe(path.join(dir, "cat.jpg"))
     expect(result.versioned).toBe(false)
     expect(await readFile(path.join(dir, "cat.png"))).toEqual(PNG_BUFFER)
   })
 
-  // The OpenAI Images API's imagegen also saves GIF and SVG; every other image tool refuses both like any other
+  // GIF and SVG are saved only by the tools that declare them; every other image tool refuses both like any other
   // unsupported type.
-  if (operation.savesGifAndSvg) {
-    test.each([
+  const formatRows = (
+    [
       [
         "GIF",
-        { output_format: "gif", frame_count: 4, frame_duration_ms: 150 },
-        { output_format: "gif", frame_count: 4, frame_duration_ms: 150 },
-        ANIMATED_GIF_BUFFER,
         "gif",
+        ANIMATED_GIF_BUFFER,
         "GIF, 3x2 pixels (the header's logical screen size; frames and animation are not checked)",
       ],
       [
         "SVG",
-        { output_format: "svg", svg_model: "author-model" },
-        { output_format: "svg", svg: { model: "author-model" } },
-        SVG_BUFFER,
         "svg",
+        SVG_BUFFER,
         "SVG, a vector document with viewBox 0 0 24 12, width 240 and height 120 (vector units, not pixels)",
       ],
-    ] as const)(
+    ] as const
+  ).flatMap(([format, ext, bytes, description]) => {
+    const request = operation.formatRequests[ext]
+    return request ? [[format, request.args, request.sent, bytes, ext, description] as const] : []
+  })
+  if (formatRows.length) {
+    test.each(formatRows)(
       "requests %s output and saves the native bytes with a matching extension",
       async (format, requested, sent, bytes, ext, description) => {
-        const fetchMock = stubFetch(() => imagesResponse(bytes.toString("base64")))
+        const fetchMock = stub(respondWith(bytes))
         const harness = await createHarness(dir)
 
         const result = await harness.execute({ ...args, ...requested, out: "nested/image" })
 
-        // The host carries the format controls into the request; openai-api.test.ts owns the exact body.
+        // The host carries the format controls into the request; each backend's suite owns the exact body.
         expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toMatchObject(sent)
         expect(result.out).toBe(path.join(dir, `nested/image.${ext}`))
         expect(await readFile(path.join(dir, `nested/image.${ext}`))).toEqual(bytes)
@@ -237,28 +251,38 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
         expect(result.message).toContain(`was adjusted to ${result.out} to match the ${format} bytes`)
       },
     )
+  }
 
-    test.each([
-      ["image.png", SVG_BUFFER, "image.svg"],
-      ["image.svg", PNG_BUFFER, "image.png"],
-      ["image.gif", JPEG_BUFFER, "image.jpg"],
-      ["image.webp", ANIMATED_GIF_BUFFER, "image.gif"],
-      ["image.SVG", SVG_BUFFER, "image.SVG"],
-      ["image.GIF", ANIMATED_GIF_BUFFER, "image.GIF"],
-      ["image.vector", SVG_BUFFER, "image.vector.svg"],
-    ] as const)("adjusts or preserves %s according to the GIF or SVG bytes", async (out, bytes, target) => {
-      stubFetch(() => imagesResponse(bytes.toString("base64")))
-      const harness = await createHarness(dir)
+  const gifOrSvgPaths = (
+    [
+      ["image.png", SVG_BUFFER, "image.svg", "svg"],
+      ["image.svg", PNG_BUFFER, "image.png", "svg"],
+      ["image.gif", JPEG_BUFFER, "image.jpg", "gif"],
+      ["image.webp", ANIMATED_GIF_BUFFER, "image.gif", "gif"],
+      ["image.SVG", SVG_BUFFER, "image.SVG", "svg"],
+      ["image.GIF", ANIMATED_GIF_BUFFER, "image.GIF", "gif"],
+      ["image.vector", SVG_BUFFER, "image.vector.svg", "svg"],
+    ] as const
+  ).filter(([, , , format]) => formats.includes(format))
+  if (gifOrSvgPaths.length) {
+    test.each(gifOrSvgPaths)(
+      "adjusts or preserves %s according to the GIF or SVG bytes",
+      async (out, bytes, target) => {
+        stub(respondWith(bytes))
+        const harness = await createHarness(dir)
 
-      const result = await harness.execute({ ...args, out })
+        const result = await harness.execute({ ...args, out })
 
-      expect(result.out).toBe(path.join(dir, target))
-      expect(result.versioned).toBe(false)
-      expect(await readFile(path.join(dir, target))).toEqual(bytes)
-    })
+        expect(result.out).toBe(path.join(dir, target))
+        expect(result.versioned).toBe(false)
+        expect(await readFile(path.join(dir, target))).toEqual(bytes)
+      },
+    )
+  }
 
-    // The provider can report background transparent for an SVG whose canvas is filled. The plugin renders no SVG,
-    // so a filled and an unfilled document get the same statement: neither verified transparent nor reported opaque.
+  // The OpenAI Images API can report background transparent for an SVG whose canvas is filled. The plugin renders no
+  // SVG, so a filled and an unfilled document get the same statement: neither verified transparent nor reported opaque.
+  if (flavour.backend === "openai-api") {
     const svgDocument = (body: string) =>
       Buffer.from(
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">${body}<circle cx="4" cy="4" r="2"/></svg>`,
@@ -267,7 +291,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
       ["a cream canvas rectangle", svgDocument('<rect width="8" height="8" fill="#f5ecd7"/>')],
       ["no background shape", svgDocument("")],
     ])("says a saved SVG with %s has unverified transparency despite the provider's report", async (_case, bytes) => {
-      stubFetch(() =>
+      stub(() =>
         Response.json({
           background: "transparent",
           output_format: "svg",
@@ -290,7 +314,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   }
 
   test("treats optional arguments that are null as omitted", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await createHarness(dir)
     // Some models fill unused optional arguments with null.
     await harness.execute({ ...args, ...operation.nulls })
@@ -302,7 +326,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   })
 
   test("an inline preview request changes the result only, never the provider request", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await createHarness(dir)
 
     await harness.execute(args)
@@ -322,7 +346,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   ] as const)(
     "reports whether a requested transparent background is missing for %s",
     async (_name, transparent, bytes, warns) => {
-      stubFetch(() => imagesResponse(bytes.toString("base64")))
+      stub(respondWith(bytes))
       const harness = await createHarness(dir)
 
       const result = await harness.execute(transparent ? operation.transparentArgs : args)
@@ -334,7 +358,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   test.each(operation.invalid)(
     "rejects %s before asking permission or calling the backend",
     async (_name, invalid, message) => {
-      const fetchMock = stubFetch()
+      const fetchMock = stub()
       const harness = await createHarness(dir)
 
       await expect(harness.execute(invalid)).rejects.toThrow(message)
@@ -348,7 +372,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
     const harness = await createHarness(dir)
     const fetchMock = stubFetch(() => {
       expect(harness.permissionRequests).toHaveLength(1)
-      return imagesResponse(PNG_BASE64)
+      return imageResponse(flavour, PNG_BUFFER)
     })
 
     await harness.execute(args)
@@ -359,7 +383,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
 
   test("a denied permission stops before credentials, reference images or the backend are touched", async () => {
     if (flavour.key) process.env[flavour.key.variable] = ""
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await createHarness(dir)
     harness.denyPermission(new Error("denied by the host"))
 
@@ -373,7 +397,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   })
 
   test("does nothing when the call is cancelled before it starts", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await createHarness(dir)
     const controller = new AbortController()
     controller.abort(new Error("stopped before start"))
@@ -387,7 +411,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
 
   test("cancelling during the provider request rejects without retrying or saving", async () => {
     const controller = new AbortController()
-    const fetchMock = stubFetch(
+    const fetchMock = stub(
       (_url, init) =>
         new Promise<Response>((_resolve, reject) => {
           init.signal?.addEventListener("abort", () => reject(init.signal?.reason))
@@ -407,9 +431,9 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
 
   test("does not save an image whose request finished after cancellation", async () => {
     const controller = new AbortController()
-    const fetchMock = stubFetch(() => {
+    const fetchMock = stub(() => {
       controller.abort(new Error("stopped after response"))
-      return imagesResponse(PNG_BASE64)
+      return imageResponse(flavour, PNG_BUFFER)
     })
     const harness = await createHarness(dir)
 
@@ -470,10 +494,38 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
 
   const zeroWidthPng = Buffer.from(PNG_BUFFER)
   zeroWidthPng.writeUInt32BE(0, 16)
-  const rasterOnly: Array<[string, Buffer, string]> = operation.savesGifAndSvg
-    ? []
+  const zeroWidthGif = Buffer.from(ANIMATED_GIF_BUFFER)
+  zeroWidthGif.writeUInt16LE(0, 6)
+  // One SVG for each way inspectSvg refuses (a refused form, a parser error, the root geometry); output-image.test.ts
+  // covers the reasons themselves.
+  const svgRefusal = (reason: string) => `the backend returned an SVG this plugin will not save: ${reason}`
+  const svgBytes = (markup: string) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"${markup}</svg>`)
+  // Each format is refused as unsupported when the tool does not save it, and checked for malformed bytes when it does.
+  const gifCases: Array<[string, Buffer, string]> = formats.includes("gif")
+    ? [
+        ["truncated GIF", ANIMATED_GIF_BUFFER.subarray(0, 8), "malformed image/gif"],
+        ["zero GIF width", zeroWidthGif, "malformed image/gif"],
+      ]
+    : [["GIF", ANIMATED_GIF_BUFFER, "unsupported image type (image/gif)"]]
+  const svgCases: Array<[string, Buffer, string]> = formats.includes("svg")
+    ? [
+        [
+          "an SVG with a script",
+          svgBytes(' viewBox="0 0 1 1"><script>fetch("https://secret.example/?sig=SECRET")</script>'),
+          svgRefusal("it contains a <script> element"),
+        ],
+        [
+          "malformed SVG markup",
+          svgBytes(' viewBox="0 0 1 1"><g secret="SECRET">'),
+          svgRefusal("it is not well-formed XML"),
+        ],
+        [
+          "an SVG without a size",
+          svgBytes('><rect width="1" height="1"/>'),
+          svgRefusal("its root has neither a viewBox nor a positive width and height"),
+        ],
+      ]
     : [
-        ["GIF", ANIMATED_GIF_BUFFER, "unsupported image type (image/gif)"],
         [
           "SVG",
           Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>'),
@@ -481,47 +533,25 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
         ],
         ["SVG with an XML declaration", SVG_BUFFER, "unsupported image type (application/xml)"],
       ]
-  const zeroWidthGif = Buffer.from(ANIMATED_GIF_BUFFER)
-  zeroWidthGif.writeUInt16LE(0, 6)
-  // One SVG for each way inspectSvg refuses (a refused form, a parser error, the root geometry); output-image.test.ts
-  // covers the reasons themselves.
-  const refusedSvg = (reason: string) => `the backend returned an SVG this plugin will not save: ${reason}`
-  const svgBytes = (markup: string) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"${markup}</svg>`)
-  const gifAndSvg: Array<[string, Buffer, string]> = operation.savesGifAndSvg
+  const webpCases: Array<[string, Buffer, string]> = formats.includes("webp")
     ? [
-        ["truncated GIF", ANIMATED_GIF_BUFFER.subarray(0, 8), "malformed image/gif"],
-        ["zero GIF width", zeroWidthGif, "malformed image/gif"],
-        [
-          "an SVG with a script",
-          svgBytes(' viewBox="0 0 1 1"><script>fetch("https://secret.example/?sig=SECRET")</script>'),
-          refusedSvg("it contains a <script> element"),
-        ],
-        [
-          "malformed SVG markup",
-          svgBytes(' viewBox="0 0 1 1"><g secret="SECRET">'),
-          refusedSvg("it is not well-formed XML"),
-        ],
-        [
-          "an SVG without a size",
-          svgBytes('><rect width="1" height="1"/>'),
-          refusedSvg("its root has neither a viewBox nor a positive width and height"),
-        ],
+        ["truncated VP8X WebP", WEBP_BUFFER.subarray(0, 16), "malformed image/webp"],
+        ["truncated VP8 WebP", LOSSY_WEBP_BUFFER.subarray(0, 29), "malformed image/webp"],
+        ["truncated VP8X dimensions", WEBP_BUFFER.subarray(0, 29), "malformed image/webp"],
+        ["truncated VP8L WebP", Buffer.from("5249464608000000574542505650384c", "hex"), "malformed image/webp"],
+        ["truncated VP8L dimensions", LOSSLESS_WEBP_BUFFER.subarray(0, 24), "malformed image/webp"],
       ]
-    : []
+    : [["WebP", WEBP_BUFFER, "unsupported image type (image/webp)"]]
   test.each([
     ["unknown bytes", Buffer.from("https://secret.example/?sig=SECRET sk-secret"), "unsupported image type (unknown)"],
-    ...rasterOnly,
-    ...gifAndSvg,
+    ...gifCases,
+    ...svgCases,
+    ...webpCases,
     ["truncated PNG", PNG_BUFFER.subarray(0, 16), "malformed image/png"],
     ["truncated JPEG", JPEG_BUFFER.subarray(0, 20), "malformed image/jpeg"],
-    ["truncated VP8X WebP", WEBP_BUFFER.subarray(0, 16), "malformed image/webp"],
-    ["truncated VP8 WebP", LOSSY_WEBP_BUFFER.subarray(0, 29), "malformed image/webp"],
-    ["truncated VP8X dimensions", WEBP_BUFFER.subarray(0, 29), "malformed image/webp"],
-    ["truncated VP8L WebP", Buffer.from("5249464608000000574542505650384c", "hex"), "malformed image/webp"],
-    ["truncated VP8L dimensions", LOSSLESS_WEBP_BUFFER.subarray(0, 24), "malformed image/webp"],
     ["zero PNG width", zeroWidthPng, "malformed image/png"],
   ])("saves nothing, not even the output directory, for %s", async (_name, bytes, diagnostic) => {
-    const fetchMock = stubFetch(() => imagesResponse(bytes.toString("base64")))
+    const fetchMock = stub(respondWith(bytes))
     const harness = await createHarness(dir)
 
     const error = (await harness.execute({ ...args, out: "nested/cat.png" }).catch((caught: Error) => caught)) as Error
@@ -530,9 +560,7 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
     expect(error.message).toContain(diagnostic)
     expect(error.message.length).toBeLessThan(400)
     expect(error.message).not.toMatch(/secret|SECRET|https:/)
-    if (flavour.backend === "nano-gpt") {
-      expect(error.message).toContain("The image was not saved. NanoGPT may already have charged for this generation.")
-    }
+    if (flavour.chargeNote) expect(error.message).toContain(`The image was not saved. ${flavour.chargeNote}`)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(await listed()).toEqual([])
   })
@@ -540,11 +568,11 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
   // Buffer.from decodes an array or a serialized Buffer, so the PNG bytes below would pass the format check if the
   // response boundary accepted them. An empty image would otherwise write a 0-byte file.
   const malformedResponses: Array<[string, unknown]> = [
-    ["no image", { data: [] }],
-    ["an empty image", { data: [{ b64_json: "" }] }],
+    ["no image", body([])],
+    ["an empty image", body([entry("")])],
     ["a null body", null],
-    ["a numeric array of PNG bytes", { data: [{ b64_json: [...PNG_BUFFER] }] }],
-    ["a serialized Buffer of PNG bytes", { data: [{ b64_json: { type: "Buffer", data: [...PNG_BUFFER] } }] }],
+    ["a numeric array of PNG bytes", body([entry([...PNG_BUFFER])])],
+    ["a serialized Buffer of PNG bytes", body([entry({ type: "Buffer", data: [...PNG_BUFFER] })])],
   ]
   test.each(malformedResponses)(
     "rejects %s from the backend after one request, saving nothing, not even the output directory",
@@ -562,11 +590,17 @@ describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _t
 })
 
 describe.each(FLAVOURS)("reference images through OpenCode 2 with the $backend backend", (flavour) => {
-  test.each([
-    ["JPEG", JPEG_BUFFER, "image/jpeg"],
-    ["WebP", WEBP_BUFFER, "image/webp"],
-  ] as const)("chains the returned %s output path into the next edit", async (_format, bytes, mime) => {
-    const fetchMock = stubFetch(() => imagesResponse(bytes.toString("base64")))
+  const stub = (respond: Parameters<typeof stubFetch>[0] = () => imageResponse(flavour, PNG_BUFFER)) =>
+    stubFetch(respond)
+  test.each(
+    (
+      [
+        ["JPEG", JPEG_BUFFER, "image/jpeg", "jpeg"],
+        ["WebP", WEBP_BUFFER, "image/webp", "webp"],
+      ] as const
+    ).filter(([, , , format]) => flavour.operations[0].formats.includes(format)),
+  )("chains the returned %s output path into the next edit", async (_format, bytes, mime) => {
+    const fetchMock = stub(() => imageResponse(flavour, bytes))
     const [generation, edit] = flavour.operations
     const generator = await create(dir, flavour, generation.tool)
     const editor = await create(dir, flavour, edit.tool)
@@ -581,7 +615,7 @@ describe.each(FLAVOURS)("reference images through OpenCode 2 with the $backend b
   })
 
   test("are sent to the editing endpoint in the order given", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const second = Buffer.concat([PNG_BUFFER, Buffer.from("trailer")])
     await Bun.write(path.join(dir, "first.png"), PNG_BUFFER)
     await Bun.write(path.join(dir, "second.png"), second)
@@ -601,8 +635,10 @@ describe.each(FLAVOURS)("reference images through OpenCode 2 with the $backend b
   const REFERENCE_URL = "https://cdn.example.com/ref.png?sig=token"
   // The download answers the reference URL; every other request is the provider's.
   const stubDownload = () =>
-    stubFetch((url) =>
-      String(url).startsWith("https://cdn.example.com/") ? new Response(PNG_BUFFER) : imagesResponse(PNG_BASE64),
+    stub((url) =>
+      String(url).startsWith("https://cdn.example.com/")
+        ? new Response(PNG_BUFFER)
+        : imageResponse(flavour, PNG_BUFFER),
     )
 
   test("downloads an https reference after the tool permission and a webfetch permission, and sends it like a file", async () => {
@@ -692,10 +728,11 @@ describe.each(keyFlavours)("API key source through OpenCode 2 with the $backend 
   const { variable, saved } = flavour.key as NonNullable<Flavour["key"]>
   const args = flavour.operations[0].args
   const authorizations = (fetchMock: ReturnType<typeof stubFetch>) =>
-    fetchMock.mock.calls.map(([, init]) => (init.headers as Record<string, string>).Authorization)
+    fetchMock.mock.calls.map(([, init]) => (init.headers as Record<string, string>)[flavour.auth.header])
+  const stub = () => stubFetch(() => imageResponse(flavour, PNG_BUFFER))
 
   test(`uses ${variable} ahead of the saved key, and the next call after it changes`, async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await create(dir, flavour)
 
     process.env[variable] = ENVIRONMENT_KEY
@@ -705,14 +742,18 @@ describe.each(keyFlavours)("API key source through OpenCode 2 with the $backend 
     delete process.env[variable]
     await harness.execute({ ...args, out: "third.png" })
 
-    expect(authorizations(fetchMock)).toEqual([`Bearer ${ENVIRONMENT_KEY}`, "Bearer sk-rotated", `Bearer ${saved}`])
+    expect(authorizations(fetchMock)).toEqual([
+      flavour.auth.value(ENVIRONMENT_KEY),
+      flavour.auth.value("sk-rotated"),
+      flavour.auth.value(saved),
+    ])
   })
 
   test.each([
     ["is empty", "", "is set but empty"],
     ["cannot be an HTTP header value", "sk bad\nkey", "contains characters that cannot be sent in an HTTP header"],
   ])("fails when the variable %s, without using the saved key or sending a request", async (_name, value, message) => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await create(dir, flavour)
     process.env[variable] = value
 
@@ -725,7 +766,7 @@ describe.each(keyFlavours)("API key source through OpenCode 2 with the $backend 
   })
 
   test("a key that cannot be an HTTP header value fails before any reference image is read", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const edit = flavour.operations[1]
     const harness = await create(dir, flavour, edit.tool)
     process.env[variable] = "sk bad\nkey"
@@ -746,11 +787,11 @@ describe.each(keyFlavours)("API key source through OpenCode 2 with the $backend 
 
     await expect(harness.execute(args)).rejects.toThrow("401")
 
-    expect(authorizations(fetchMock)).toEqual([`Bearer ${ENVIRONMENT_KEY}`])
+    expect(authorizations(fetchMock)).toEqual([flavour.auth.value(ENVIRONMENT_KEY)])
   })
 
   test("ignores the variable of every other backend", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stub()
     const harness = await create(dir, flavour)
     for (const other of keyFlavours) {
       if (other !== flavour) process.env[(other.key as NonNullable<Flavour["key"]>).variable] = ENVIRONMENT_KEY
@@ -758,7 +799,7 @@ describe.each(keyFlavours)("API key source through OpenCode 2 with the $backend 
 
     await harness.execute(args)
 
-    expect(authorizations(fetchMock)).toEqual([`Bearer ${saved}`])
+    expect(authorizations(fetchMock)).toEqual([flavour.auth.value(saved)])
   })
 })
 
@@ -799,7 +840,7 @@ describe("the Codex backend through OpenCode 2", () => {
 
 describe.each(FLAVOURS)("backend choice through OpenCode 2 with the $backend backend", (flavour) => {
   test("stays the backend the plugin loaded with when the variable changes later", async () => {
-    const fetchMock = stubFetch()
+    const fetchMock = stubFetch(() => imageResponse(flavour, PNG_BUFFER))
     const harness = await create(dir, flavour)
     process.env.OC_MULTI_IMAGEGEN_BACKEND = flavour.backend === "codex" ? "openai-api" : "codex"
 

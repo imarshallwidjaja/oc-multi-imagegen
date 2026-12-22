@@ -47,20 +47,56 @@ export function pngChunk(type: string, data: Uint8Array = new Uint8Array()): Buf
   return Buffer.concat([length, body, crc])
 }
 
-// A complete 8-bit PNG of one colour: RGB without an alpha channel, or RGBA with every pixel at the given alpha.
-export function solidPng(width: number, height: number, alpha?: number) {
-  const pixel = alpha === undefined ? [32, 96, 160] : [32, 96, 160, alpha]
+// An 8-bit PNG of `width` x `height` pixels from raw scanlines: RGB unless `colorType` says otherwise, with optional
+// extra chunks before the image data and an optional interlace flag in the header.
+export function rawPng(
+  width: number,
+  height: number,
+  colorType: number,
+  pixel: number[],
+  options: { chunks?: Buffer[]; interlace?: number } = {},
+) {
   const header = Buffer.alloc(13)
   header.writeUInt32BE(width, 0)
   header.writeUInt32BE(height, 4)
-  header.set([8, alpha === undefined ? 2 : 6, 0, 0, 0], 8)
+  header.set([8, colorType, 0, 0, options.interlace ?? 0], 8)
   const row = [0, ...Array.from({ length: width }, () => pixel).flat()]
-  const raw = Buffer.from(Array.from({ length: height }, () => row).flat())
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk("IHDR", header),
-    pngChunk("IDAT", deflateSync(raw)),
+    ...(options.chunks ?? []),
+    pngChunk("IDAT", deflateSync(Buffer.from(Array.from({ length: height }, () => row).flat()))),
     pngChunk("IEND"),
+  ])
+}
+
+// A complete 8-bit PNG of one colour: RGB without an alpha channel, or RGBA with every pixel at the given alpha.
+export function solidPng(width: number, height: number, alpha?: number) {
+  return alpha === undefined ? rawPng(width, height, 2, [32, 96, 160]) : rawPng(width, height, 6, [32, 96, 160, alpha])
+}
+
+// A baseline JPEG header whose EXIF orientation is `orientation` and whose frame is coded `width` x `height`: enough for
+// type detection and header dimensions, without image data.
+export function orientedJpeg(width: number, height: number, orientation: number): Buffer {
+  const segment = (marker: number, data: Buffer) => {
+    const header = Buffer.from([0xff, marker, 0, 0])
+    header.writeUInt16BE(data.length + 2, 2)
+    return Buffer.concat([header, data])
+  }
+  // A big-endian TIFF header and one IFD entry: tag 0x0112 (orientation), type SHORT, one value.
+  const exif = Buffer.from([
+    ...Buffer.from("Exif\0\0", "ascii"),
+    ...[0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08],
+    ...[0x00, 0x01],
+    ...[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, orientation, 0x00, 0x00],
+    ...[0x00, 0x00, 0x00, 0x00],
+  ])
+  const frame = Buffer.from([8, height >> 8, height & 0xff, width >> 8, width & 0xff, 1, 1, 0x11, 0])
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    segment(0xe1, exif),
+    segment(0xc0, frame),
+    Buffer.from([0xff, 0xd9]),
   ])
 }
 
@@ -86,6 +122,7 @@ const PLUGIN_ENVIRONMENT = [
   "OC_MULTI_IMAGEGEN_BACKEND",
   "OC_MULTI_IMAGEGEN_OPENAI_API_KEY",
   "OC_MULTI_IMAGEGEN_NANOGPT_API_KEY",
+  "OC_MULTI_IMAGEGEN_GEMINI_API_KEY",
 ]
 
 export function isolateEnvironment(): void {

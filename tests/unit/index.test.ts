@@ -108,7 +108,7 @@ describe("published package", () => {
         sameModule: true,
         entrypoints: ["id", "setup"],
         tools: ["image_imagegen", "image_imageedit", "image_imagegen_models"],
-        integrations: ["openai-images", "nano-gpt-images"],
+        integrations: ["openai-images", "nano-gpt-images", "google-images"],
         skills: [{ id: SKILL_NAME, path: path.join(packageDir, "skills", SKILL_NAME, "SKILL.md"), loaded: true }],
         sdks: [],
       })
