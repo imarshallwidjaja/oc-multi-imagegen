@@ -10,7 +10,7 @@ import {
   type GenerationToolSpec,
 } from "./imagegen"
 import { toolDetail } from "./models"
-import { decodeImage, type ProviderImages } from "./provider-images"
+import { type Companion, decodeImage, isPlainText, type ProviderImages } from "./provider-images"
 import {
   GENERATION_MOVED_ARGUMENTS,
   IMAGEEDIT_TOOL,
@@ -58,6 +58,11 @@ const isPreset = (value: string): value is Preset => (RESOLUTION_PRESETS as read
 const BACKGROUNDS = ["auto", "opaque", "transparent"] as const
 const THINKING_LEVELS = ["minimal", "medium", "high"] as const
 const OUTPUT_FORMATS = ["png", "jpeg", "svg"] as const satisfies readonly OutputFormat[]
+const GROUNDING = ["web", "web_and_image"] as const
+const GROUNDING_TOOLS = {
+  web: { googleSearch: {} },
+  web_and_image: { googleSearch: { searchTypes: { webSearch: {}, imageSearch: {} } } },
+} as const
 const RESPONSE_MIME_TYPES = { png: "IMAGE_PNG", jpeg: "IMAGE_JPEG" } as const
 
 // Reference limits: up to 14 PNG, JPEG or WebP images, each data URL as long as the OpenAI Images API allows.
@@ -120,6 +125,12 @@ const generateControls = {
     .nullish()
     .describe(
       "Optional thinking level before rendering: minimal, medium or high. Omitted, nothing is sent and the model uses medium. Thinking tokens are billed.",
+    ),
+  grounding: z
+    .enum(GROUNDING)
+    .nullish()
+    .describe(
+      "Optional Google Search grounding, for subjects that need current or factual information: web searches the web, web_and_image also searches images (image search cannot search for people). Omitted, nothing is sent and the model does not search. Grounded calls can bill search requests on top of the image. Returned Search Suggestions are saved beside the image and must be shown to the user with it, unmodified. Takes no svg output or task upscale.",
     ),
   preview: previewField(),
 }
@@ -187,6 +198,8 @@ function checkControls(args: Controls, issue: Issue) {
     issue("background", "A transparent background needs PNG output, not jpeg. Use output_format png or omit it.")
   }
   if (args.output_format === "svg") {
+    if (args.grounding != null)
+      issue("grounding", "svg output takes no grounding; Google documents them as incompatible.")
     if (args.background === "transparent") {
       issue(
         "background",
@@ -194,7 +207,7 @@ function checkControls(args: Controls, issue: Issue) {
       )
     }
     if (resolution != null && resolution !== "1K" && resolution !== "2K") {
-      issue("resolution", "svg output takes resolution 1K or 2K only, because its embedded layers stop at 2K.")
+      issue("resolution", "svg output takes resolution 1K or 2K only.")
     }
   }
 }
@@ -223,6 +236,8 @@ const editSchema = strictArgs(IMAGEEDIT_TOOL, editShape, {
     if (args.output_format === "svg") issue("output_format", "task upscale returns raster images; omit svg.")
     if (args.background != null) issue("background", "task upscale takes no background.")
     if (args.thinking_level != null) issue("thinking_level", "task upscale takes no thinking_level.")
+    if (args.grounding != null)
+      issue("grounding", "task upscale takes no grounding; Google documents them as incompatible.")
     if (resolution === "4K" && args.images.length > MAX_4K_UPSCALE_IMAGES) {
       issue(
         "images",
@@ -253,7 +268,7 @@ type EditArgs = z.output<typeof editSchema>
 
 const geminiCredential = {
   type: "key",
-  provider: "google-images",
+  provider: "gemini-images",
   label: "Google Gemini API",
   environmentVariable: "OC_MULTI_IMAGEGEN_GEMINI_API_KEY",
 } as const satisfies CredentialSpec
@@ -303,8 +318,8 @@ function imageConfig(args: GenerateArgs | EditArgs) {
   }
 }
 
-// Every control is sent only when set, so the API keeps its defaults. Thoughts, tools and candidate counts are never
-// asked for.
+// Every control is sent only when set, so the API keeps its defaults. Thoughts and candidate counts are never asked
+// for; the only tool is Google Search, with grounding.
 function generationConfig(args: GenerateArgs | EditArgs) {
   const format = args.output_format
   const config = imageConfig(args)
@@ -347,7 +362,10 @@ function describeFailure(status: number, text: string, key: string): string {
   } catch {
     // Not JSON: the text is shown as it is.
   }
+  // The hint starts a new sentence, so the message's own closing punctuation is dropped instead of doubled.
   const message = shown(detail, key, MAX_DETAIL_LENGTH)
+    .trimEnd()
+    .replace(/[.!?]+$/, "")
   const hint =
     invalidKey || status === 401 || status === 403
       ? "Do not retry; the operator needs to check the Gemini API key."
@@ -357,9 +375,61 @@ function describeFailure(status: number, text: string, key: string): string {
   return `Gemini API request failed (HTTP ${status}${code ? ` ${code}` : ""})${message ? `: ${message}` : ""}. ${hint}`
 }
 
+const MAX_SHOWN_SOURCES = 5
+// Sources are shown only in these forms; anything else is dropped, never cut. Titles follow the provider-warning rule
+// without colons, so no title forms a link. Queries are not shown: the Search Suggestions carry them.
+const MAX_TITLE_LENGTH = 100
+const SOURCE_URI = /^https:\/\/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\/[A-Za-z0-9_-]{1,512}$/
+const SUGGESTIONS_DUTY =
+  "Show these Google Search Suggestions to the user together with the image, unmodified (Gemini API Terms)."
+
+// Describes the grounding sources in bounded, filtered text: up to five web sources by title and redirect link, the
+// number of web sources not shown, and the number of image-search sources.
+function describeSources(chunks: unknown, key: string): string {
+  const list = Array.isArray(chunks) ? chunks.filter(isRecord) : []
+  const web = list.flatMap((chunk) => (isRecord(chunk.web) ? [chunk.web] : []))
+  const images = list.filter((chunk) => present(chunk.image)).length
+  const sources = web.slice(0, MAX_SHOWN_SOURCES).flatMap(({ title, uri }) => {
+    const name = isPlainText(title, MAX_TITLE_LENGTH, key) && !title.includes(":") ? JSON.stringify(title) : ""
+    const link = typeof uri === "string" && SOURCE_URI.test(uri) && !uri.includes(key) ? `(${JSON.stringify(uri)})` : ""
+    return name || link ? [[name, link].filter(Boolean).join(" ")] : []
+  })
+  const hidden = web.length - sources.length
+  return [
+    sources.length ? `Web sources: ${sources.join(", ")}.` : "",
+    hidden ? `${hidden} more web source${hidden === 1 ? " was" : "s were"} not shown.` : "",
+    images ? `${images} image-search source${images === 1 ? " was" : "s were"} returned.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+}
+
+// Reads Google Search grounding: the Search Suggestions to save beside the image, and the sources for the report. A
+// grounded call without Search Suggestions says so. Suggestions are kept even when grounding was not asked for,
+// because the obligation to show them comes with them.
+function readGrounding(candidate: Record<string, unknown> | undefined, grounding: boolean, key: string) {
+  const metadata = isRecord(candidate?.groundingMetadata) ? candidate.groundingMetadata : undefined
+  const entry = isRecord(metadata?.searchEntryPoint) ? metadata.searchEntryPoint : undefined
+  const text = typeof entry?.renderedContent === "string" && entry.renderedContent ? entry.renderedContent : undefined
+  const companion: Companion | undefined = text
+    ? {
+        suffix: ".search.html",
+        text,
+        describe: (savedPath) => `Google Search Suggestions (HTML) saved to ${savedPath}. ${SUGGESTIONS_DUTY}`,
+      }
+    : undefined
+  const report = [
+    grounding && !text ? "Grounding was requested, but no Search Suggestions were returned, so none were saved." : "",
+    metadata ? describeSources(metadata.groundingChunks, key) : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+  return { companion, report }
+}
+
 // Image parts are read in order. Thought parts, text, tool calls and tool responses are skipped; every inlineData part
 // becomes one image, decoded only when it is saved, and the saver refuses a format the tool does not save.
-function readImages(body: unknown, key: string): ProviderImages {
+function readImages(body: unknown, key: string, grounding: boolean): ProviderImages {
   if (!isRecord(body)) throw new Error(`${UNUSABLE}: the body is not a JSON object. ${NOTHING_SAVED}`)
   const blockReason = isRecord(body.promptFeedback) ? body.promptFeedback.blockReason : undefined
   const candidate = Array.isArray(body.candidates) && isRecord(body.candidates[0]) ? body.candidates[0] : undefined
@@ -391,7 +461,7 @@ function readImages(body: unknown, key: string): ProviderImages {
       throw new Error(`Gemini API stopped before finishing${because}; any images before this one were kept.`)
     })
   }
-  return { images, report: "" }
+  return { images, ...readGrounding(candidate, grounding, key) }
 }
 
 // Sends one request. Nothing is retried and no other model is tried.
@@ -404,6 +474,7 @@ async function requestImages(
 ): Promise<ProviderImages> {
   const body = JSON.stringify({
     contents: [{ role: "user", parts: contentParts(args, references, mask) }],
+    ...(args.grounding != null ? { tools: [GROUNDING_TOOLS[args.grounding]] } : {}),
     generationConfig: generationConfig(args),
   })
   // Bun's fetch takes `timeout` as its idle deadline; the DOM RequestInit type does not declare it.
@@ -437,7 +508,7 @@ async function requestImages(
     // The parser's message quotes the body, so only the fact is reported.
     throw new Error(`${UNUSABLE}: it is not JSON. ${NOTHING_SAVED}`)
   }
-  return readImages(parsed, key)
+  return readImages(parsed, key, args.grounding != null)
 }
 
 const SUBJECT = "the Google Gemini API (Nano Banana 3)"
@@ -446,9 +517,11 @@ const KEY_DETAIL = `The key is ${geminiCredential.environmentVariable} in the Op
 const requires = (sent: string) => `Needs a Google Gemini API key; ${sent} sent to Google, which bills the account.`
 const CONTROLS = `Controls: aspect_ratio (${ASPECT_RATIOS.join(", ")}; omitted, the model picks one, so set it when the shape matters); resolution 1K (the default), 2K, 4K, 8K or a custom WIDTHxHEIGHT; background auto, opaque or transparent (transparent needs PNG output); output_format png, jpeg or svg (omitted, JPEG for an opaque image and PNG for a transparent one); thinking_level minimal, medium (the default) or high, billed as tokens.`
 const SVG_OUTPUT =
-  "output_format svg asks for layered vector artwork at 1K or 2K and also returns a flattened PNG preview; both are saved, the SVG first. SVG layering from text often embeds raster layers or web-font imports, which this plugin refuses while keeping the PNG preview; for a pure vector SVG, pass a reference image to imageedit with output_format svg."
+  "output_format svg asks for layered vector artwork at 1K or 2K and also returns a flattened PNG preview; both are saved, the SVG first. From a text prompt, the SVG usually embeds raster layers and may import Google Fonts; it is saved with them, and a browser that opens the file directly fetches those fonts from Google (fonts.googleapis.com and fonts.gstatic.com). For a pure vector SVG, pass a reference image to imageedit with output_format svg."
 const RESULT_FORMATS =
-  "The result reports pixel dimensions for PNG and JPEG and the viewBox or width and height for SVG. An SVG is refused unless it is a static vector document without scripts, external resources or embedded rasters."
+  "The result reports pixel dimensions for PNG and JPEG and the viewBox or width and height for SVG. An SVG is refused if it has scripts, animation or external resources; embedded PNG, JPEG or WebP layers and Google Fonts imports are allowed."
+const GROUNDING_DETAIL =
+  "grounding web lets the model search Google before drawing, for current or factual subjects; web_and_image also searches images, which cannot search for people. Grounded calls can bill search requests on top of the image. When Google returns Search Suggestions, they are saved unmodified beside the first image as <name>.search.html, and the result says to show them to the user together with the image, unmodified (Gemini API Terms). Grounding takes no svg output or task upscale."
 const PROMPT_TECHNIQUES =
   'Prompt-driven techniques: layer decomposition (omit background or use auto and set output_format png; layer 0 is the opaque inpainted background, so a "no transparent pixels" warning on it is expected), object segmentation (background transparent), dense perception such as depth, normal or instance maps, and image-to-SVG vectorization (output_format svg). Several returned images are all saved, listed in outputs.'
 
@@ -465,6 +538,7 @@ const geminiApiImagegen = {
       CONTROLS,
       `8K makes a PNG of over 100 MB. Masks, upscaling and reference images belong to ${IMAGEEDIT_TOOL}.`,
       SVG_OUTPUT,
+      GROUNDING_DETAIL,
       RESULT_FORMATS,
     ],
   }),
@@ -489,6 +563,7 @@ const geminiApiImageedit = {
       `An optional mask for images[0] is ${MASK_RULE} With a mask, use resolution 1K or 2K and no aspect_ratio.`,
       `task upscale (prompt "") returns one image per reference at resolution 2K, 4K or 8K; 4K takes at most ${MAX_4K_UPSCALE_IMAGES} images and 8K exactly one, and 8K needs a 2K-tier input, so upscale to 2K first. Other edits go up to 4K (plugin limits on response size).`,
       SVG_OUTPUT,
+      GROUNDING_DETAIL,
       PROMPT_TECHNIQUES,
       RESULT_FORMATS,
     ],
@@ -506,8 +581,10 @@ const geminiApiImageedit = {
 } satisfies EditToolSpec<typeof editSchema, typeof geminiCredential>
 
 const EXCLUDED =
-  "Not offered: Google Search grounding (its results must show Search Suggestions to the end user), multi-turn editing and thought signatures, the Interactions and Batch APIs, several candidates, video input, thought text, the 512 size and other Gemini image models."
-const guidance = `Use provider "gemini-api" with a Google Gemini API key (${geminiCredential.environmentVariable} or the saved ${geminiCredential.provider} credential). ${DEFAULT_MODEL} is the only model and the default. ${EXCLUDED}`
+  "Not offered: multi-turn editing and thought signatures, the Interactions and Batch APIs, several candidates, video input, thought text, the 512 size and other Gemini image models."
+const GROUNDING_GUIDANCE =
+  "Opt-in grounding (web or web_and_image) lets the model search Google and can bill Google Search requests; the Search Suggestions it saves as .search.html must be shown to the user with the image, unmodified, and image search cannot search for people."
+const guidance = `Use provider "gemini-api" with a Google Gemini API key (${geminiCredential.environmentVariable} or the saved ${geminiCredential.provider} credential). ${DEFAULT_MODEL} is the only model and the default. ${GROUNDING_GUIDANCE} ${EXCLUDED}`
 
 const models = defineInfoTool({
   name: MODELS_TOOL,
@@ -526,7 +603,16 @@ const models = defineInfoTool({
         purpose:
           "Generation and reference edits with transparent backgrounds, binary inpainting masks, upscaling to 8K and layered SVG.",
         operations: ["generate", "edit"],
-        controls: ["aspect_ratio", "resolution", "background", "output_format", "thinking_level", "mask", "task"],
+        controls: [
+          "aspect_ratio",
+          "resolution",
+          "background",
+          "output_format",
+          "thinking_level",
+          "grounding",
+          "mask",
+          "task",
+        ],
       },
     ],
     details: [

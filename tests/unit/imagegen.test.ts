@@ -671,20 +671,40 @@ describe.each(FLAVOURS)("reference images through OpenCode 2 with the $backend b
 const keyFlavours = FLAVOURS.filter((flavour) => flavour.key)
 const codexFlavour = FLAVOURS.find((flavour) => flavour.backend === "codex") as Flavour
 
+async function filePrototype(): Promise<FileHandle> {
+  const probe = await open(os.devNull)
+  await probe.close()
+  return Object.getPrototypeOf(probe)
+}
+
+// Aborts `controller` as soon as the first saved file closes. Restore the returned spy in a finally block.
+async function abortAfterFirstClose(controller: AbortController) {
+  const prototype = await filePrototype()
+  const close = prototype.close
+  return spyOn(prototype, "close").mockImplementationOnce(async function (this: FileHandle) {
+    await close.call(this)
+    controller.abort(new Error("stopped after save"))
+  })
+}
+
+// Fails the `failAt`-th file write with "disk full". Restore the returned spy in a finally block.
+async function failWrite(failAt: number) {
+  const prototype = await filePrototype()
+  const write = prototype.writeFile
+  let count = 0
+  return spyOn(prototype, "writeFile").mockImplementation(async function (this: FileHandle, bytes) {
+    if (++count === failAt) throw new Error("disk full")
+    await write.call(this, bytes)
+  })
+}
+
 describe("saving a batch through OpenCode 2", () => {
   test("cancellation as a file closes retains it and skips the next save", async () => {
     const controller = new AbortController()
     const data = [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }]
     stubFetch(() => Response.json({ data }))
     const harness = await create(dir, codexFlavour)
-    const probe = await open(os.devNull)
-    await probe.close()
-    const prototype: FileHandle = Object.getPrototypeOf(probe)
-    const close = prototype.close
-    const closing = spyOn(prototype, "close").mockImplementationOnce(async function (this: FileHandle) {
-      await close.call(this)
-      controller.abort(new Error("stopped after save"))
-    })
+    const closing = await abortAfterFirstClose(controller)
     try {
       const act = harness.execute(codexFlavour.operations[0].args, controller.signal)
       const error = await rejectionOf(act)
@@ -700,15 +720,7 @@ describe("saving a batch through OpenCode 2", () => {
     const data = [PNG_BUFFER, JPEG_BUFFER, WEBP_BUFFER].map((bytes) => ({ b64_json: bytes.toString("base64") }))
     const fetchMock = stubFetch(() => Response.json({ data }))
     const harness = await create(dir, codexFlavour)
-    const probe = await open(os.devNull)
-    await probe.close()
-    const prototype: FileHandle = Object.getPrototypeOf(probe)
-    const write = prototype.writeFile
-    let count = 0
-    const failing = spyOn(prototype, "writeFile").mockImplementation(async function (this: FileHandle, bytes) {
-      if (++count === failAt) throw new Error("disk full")
-      await write.call(this, bytes)
-    })
+    const failing = await failWrite(failAt)
     try {
       const act = harness.execute(codexFlavour.operations[0].args)
       const error = await rejectionOf(act)
@@ -721,6 +733,71 @@ describe("saving a batch through OpenCode 2", () => {
     } finally {
       failing.mockRestore()
     }
+  })
+})
+
+// A provider's companion text file, the Gemini API's Search Suggestions, is saved beside the first saved image after
+// the images. The Gemini suite owns its content; these cases own how it is saved with a batch.
+describe("saving a companion file through OpenCode 2", () => {
+  const geminiFlavour = FLAVOURS.find((flavour) => flavour.backend === "gemini-api") as Flavour
+  const args = { ...geminiFlavour.operations[0].args, grounding: "web" }
+  const SUGGESTIONS = "<div>search chips</div>"
+  const grounded = (images: Uint8Array[]) => () =>
+    Response.json({
+      candidates: [
+        {
+          content: { parts: images.map((bytes) => ({ inlineData: { mimeType: "image/png", data: base64(bytes) } })) },
+          finishReason: "STOP",
+          groundingMetadata: { searchEntryPoint: { renderedContent: SUGGESTIONS } },
+        },
+      ],
+    })
+  const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
+
+  test("still saves the companion when cancellation arrives after an image was saved, and rejects with both paths", async () => {
+    const controller = new AbortController()
+    stubFetch(grounded([PNG_BUFFER, JPEG_BUFFER]))
+    const harness = await create(dir, geminiFlavour)
+    const closing = await abortAfterFirstClose(controller)
+    try {
+      const error = await rejectionOf(harness.execute(args, controller.signal))
+
+      expect(error.message).toContain("Cancelled: stopped after save")
+      expect(error.message).toContain(path.join(dir, "cat.png"))
+      expect(error.message).toContain(`saved to ${path.join(dir, "cat.search.html")}`)
+      expect((await listed()).sort()).toEqual(["cat.png", "cat.search.html"])
+      expect(await readFile(path.join(dir, "cat.search.html"), "utf8")).toBe(SUGGESTIONS)
+    } finally {
+      closing.mockRestore()
+    }
+  })
+
+  test("rejects with the saved image path when the companion cannot be written", async () => {
+    stubFetch(grounded([PNG_BUFFER]))
+    const harness = await create(dir, geminiFlavour)
+    const failing = await failWrite(2)
+    try {
+      const error = await rejectionOf(harness.execute(args))
+
+      expect(error.message).toContain(`Generated image saved to ${path.join(dir, "cat.png")}`)
+      expect(error.message).toContain("Search Suggestions: disk full")
+      expect(error.message).toContain("Do not repeat the call unchanged.")
+      expect(await listed()).toEqual(["cat.png"])
+    } finally {
+      failing.mockRestore()
+    }
+  })
+
+  test("names the companion after the first saved image when an earlier image failed", async () => {
+    await Bun.write(path.join(dir, "cat.png"), "earlier")
+    stubFetch(grounded([Buffer.from("not an image"), PNG_BUFFER]))
+    const harness = await create(dir, geminiFlavour)
+
+    const error = await rejectionOf(harness.execute(args))
+
+    expect(error.message).toContain("Image 1: ")
+    expect(error.message).toContain(`saved to ${path.join(dir, "cat-v2.search.html")}`)
+    expect((await listed()).sort()).toEqual(["cat-v2.png", "cat-v2.search.html", "cat.png"])
   })
 })
 

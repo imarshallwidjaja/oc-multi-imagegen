@@ -50,10 +50,10 @@ The plugin discovers connections on demand. For the OpenAI Images API, NanoGPT o
 ```sh
 opencode auth login openai-images
 opencode auth login nano-gpt-images
-opencode auth login google-images
+opencode auth login gemini-images
 ```
 
-`google-images` holds the Gemini API key for the `gemini-api` provider (Nano Banana 3), which requires paid-tier Gemini API access. For `opencode`, use the image models of OpenCode's connected providers; with a `google` connection, OpenCode 2.6.6's catalog lists Nano Banana 3 as `google/gemini-nano-banana-3`, with fewer controls than `gemini-api`. See the [provider guide](backends.md).
+`gemini-images` holds the Gemini API key for the `gemini-api` provider (Nano Banana 3), which requires paid-tier Gemini API access. For `opencode`, use the image models of OpenCode's connected providers; with a `google` connection, OpenCode 2.6.6's catalog lists Nano Banana 3 as `google/gemini-nano-banana-3`, with fewer controls than `gemini-api`. See the [provider guide](backends.md).
 
 All five providers are eligible by default. To restrict the choices:
 

@@ -2,10 +2,12 @@ import type { FileHandle } from "node:fs/promises"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import { formatMime, formatName, inspectImage, type OutputFormat, pathForFormat, RASTER_FORMATS } from "./image-format"
-import type { ProviderImages } from "./provider-images"
+import type { Companion, ProviderImages } from "./provider-images"
 import type { ImagePreview, SavedImages, SavedOutput } from "./types"
 
 const MAX_OUTPUT_VERSION_SUFFIX = 999
+// Search Suggestions measured about 5 KB; anything far larger is not saved.
+const MAX_COMPANION_BYTES = 64 * 1024
 // The largest image attached inline: its base64 form stays below 4.9 MB, under the 5 MB image limit of chat models.
 export const MAX_PREVIEW_BYTES = 3_670_016
 const PREVIEW_FORMATS: readonly OutputFormat[] = RASTER_FORMATS
@@ -15,9 +17,12 @@ type SaveOptions = { preview?: boolean; expectTransparent?: boolean }
 
 // Creates the first free name among `target` and its -v2 to -v999 variants. Each name is created exclusively, so an
 // existing file, a file another writer creates first, or a symbolic link (followed or dangling) is never opened; only
-// an existing name moves on to the next suffix, and any other failure stops.
-async function claimPath(target: string, signal?: AbortSignal): Promise<{ claimed: string; handle: FileHandle }> {
-  const extension = path.extname(target)
+// an existing name moves on to the next suffix, and any other failure stops. The suffix goes before `extension`.
+async function claimPath(
+  target: string,
+  signal?: AbortSignal,
+  extension = path.extname(target),
+): Promise<{ claimed: string; handle: FileHandle }> {
   const stem = target.slice(0, target.length - extension.length)
   for (let version = 1; version <= MAX_OUTPUT_VERSION_SUFFIX; version++) {
     signal?.throwIfAborted()
@@ -121,11 +126,24 @@ export class ImageBatchError extends Error {
   }
 }
 
+// Saves the companion text unmodified beside `primary`, as `<primary without extension><suffix>`, without overwriting.
+// It takes no cancellation signal: it is a few KB that belong to images already saved and billed.
+async function saveCompanion(primary: string, { suffix, text }: Companion): Promise<string> {
+  const size = Buffer.byteLength(text, "utf8")
+  if (size > MAX_COMPANION_BYTES) {
+    throw new Error(`they are ${size} bytes, over the ${MAX_COMPANION_BYTES}-byte limit, and were not saved`)
+  }
+  const target = `${primary.slice(0, primary.length - path.extname(primary).length)}${suffix}`
+  const { claimed, handle } = await claimPath(target, undefined, suffix)
+  await writeClaimed(claimed, handle, Buffer.from(text, "utf8"))
+  return claimed
+}
+
 // Number siblings by completed saves, but number failures by position in the provider's response.
 export async function saveGeneratedImages(
   out: string,
   directory: string,
-  { images, report }: ProviderImages,
+  { images, report, companion }: ProviderImages,
   accepted: readonly OutputFormat[],
   options: SaveOptions & { signal: AbortSignal; saveFailureNote?: string },
 ): Promise<SavedImages> {
@@ -163,13 +181,24 @@ export async function saveGeneratedImages(
       }
     }
   }
+  // Saved after the images and before any cancellation is reported, so a cancellation never drops it once an image
+  // is saved. A failure keeps the images and fails the call with their paths.
+  let companionFailed = false
+  if (companion && outputs.length) {
+    try {
+      messages.push(companion.describe(await saveCompanion(outputs[0].out, companion)))
+    } catch (error) {
+      companionFailed = true
+      messages.push(`Search Suggestions: ${reason(error)}`)
+    }
+  }
   if (signal.aborted) {
     // With nothing saved and no failure to report, the cancellation propagates unchanged.
     if (!messages.length) signal.throwIfAborted()
     messages.push(`Cancelled: ${reason(signal.reason)}`)
   }
   if (report) messages.push(report)
-  if (signal.aborted || outputs.length !== images.length) {
+  if (signal.aborted || companionFailed || outputs.length !== images.length) {
     if (saveFailureNote) messages.push(saveFailureNote)
     messages.push("Do not repeat the call unchanged.")
     throw new ImageBatchError(messages.join("\n"), outputs)

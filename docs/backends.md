@@ -9,7 +9,7 @@ Use a plugin `provider` ID from the table. For `opencode`, the separate `model` 
 | `codex` | ChatGPT Codex image service | OpenCode's ChatGPT sign-in for `openai` | `imagegen`, `imageedit` | `imagegen_models`, local defaults and limits |
 | `openai-api` | Official OpenAI Images API | `OC_MULTI_IMAGEGEN_OPENAI_API_KEY`, otherwise saved `openai-images` key | `imagegen`, `imageedit` | `imagegen_models`, a live list of the key's models |
 | `nano-gpt` | NanoGPT normalized image API | `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY`, otherwise saved `nano-gpt-images` key | `imagegen`, `imageedit` | `imagegen_models`, the plugin's curated model table |
-| `gemini-api` | Google Gemini API, Nano Banana 3 | `OC_MULTI_IMAGEGEN_GEMINI_API_KEY`, otherwise saved `google-images` key | `imagegen`, `imageedit` | `imagegen_models`, local model, controls and limits |
+| `gemini-api` | Google Gemini API, Nano Banana 3 | `OC_MULTI_IMAGEGEN_GEMINI_API_KEY`, otherwise saved `gemini-images` key | `imagegen`, `imageedit` | `imagegen_models`, local model, controls and limits |
 | `opencode` | Image models of OpenCode's connected providers | The model's own provider connection in OpenCode | `imagegen`, `imageedit` | `imagegen_models`, the host's enabled image models |
 
 By default `imagegen_models({})` reads current OpenCode connection metadata for the permitted providers. It checks for the presence of each dedicated environment override first. It never resolves secrets, contacts providers or reads OpenCode's model catalog. A new lookup reflects sign-ins and disconnections. No credentials are needed to load the plugin.
@@ -100,7 +100,7 @@ Environment=OC_MULTI_IMAGEGEN_BACKEND=openai-api
 
 Save the key in OpenCode with `opencode auth login openai-images`, run as the system user that runs the service. Run `systemctl daemon-reload` and `systemctl restart opencode.service` after changing the unit. For a user unit, use `systemctl --user daemon-reload` and `systemctl --user restart opencode.service`.
 
-For NanoGPT, set `nano-gpt` and save the key with `opencode auth login nano-gpt-images`. For the Gemini API, set `gemini-api` and save the key with `opencode auth login google-images`.
+For NanoGPT, set `nano-gpt` and save the key with `opencode auth login nano-gpt-images`. For the Gemini API, set `gemini-api` and save the key with `opencode auth login gemini-images`.
 
 ## Codex
 
@@ -216,13 +216,13 @@ Local evidence is retained at `/tmp/opencode/nanogpt-both-live-20261102/live/rep
 
 ## Gemini API
 
-The `gemini-api` provider sends image calls to Google's Gemini API with the model `gemini-nano-banana-3` (Nano Banana 3). It is the provider for controls that other routes to this model lack: transparent or opaque backgrounds, PNG or JPEG output, binary inpainting masks, upscaling to 2K, 4K or 8K, layered SVG output and thinking level.
+The `gemini-api` provider sends image calls to Google's Gemini API with the model `gemini-nano-banana-3` (Nano Banana 3). It is the provider for controls that other routes to this model lack: transparent or opaque backgrounds, PNG or JPEG output, binary inpainting masks, upscaling to 2K, 4K or 8K, layered SVG output, thinking level and Google Search grounding.
 
-Nano Banana 3 requires paid-tier Gemini API access. Image generation can incur charges on the key's account, including for thinking tokens. When saving a result fails, the error warns that Google may already have billed the generation.
+Nano Banana 3 requires paid-tier Gemini API access. Image generation can incur charges on the key's account, including for thinking tokens and, on grounded calls, for Google Search requests. When saving a result fails, the error warns that Google may already have billed the generation.
 
 ### Gemini API key
 
-Select `gemini-api` and save a key with `opencode auth login google-images` or the **Google Gemini API** integration. The plugin also reads `OC_MULTI_IMAGEGEN_GEMINI_API_KEY` from the [server environment](#server-environment).
+Select `gemini-api` and save a key with `opencode auth login gemini-images` or the **Google Gemini API** integration. The plugin also reads `OC_MULTI_IMAGEGEN_GEMINI_API_KEY` from the [server environment](#server-environment).
 
 Environment-over-saved precedence, failure behavior and resolution work as for the [OpenAI image key](#key-precedence). The plugin never reads `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, OpenCode's `google` connection or dotenv files. It sends the key only to `https://generativelanguage.googleapis.com`, in the `x-goog-api-key` header and never in the URL, and removes it from error text.
 
@@ -236,7 +236,7 @@ The `opencode` route passes the prompt, references, `aspect`, `resolution` and t
 
 Each call sends one `generateContent` request to `v1beta/models/gemini-nano-banana-3`. The request is never retried, and stopping the call cancels it. Nano Banana 3 sends nothing until the image is finished, which took 58 seconds for an 8K PNG in a direct API request, so the plugin waits up to 15 minutes without response data before it fails the request.
 
-The request asks for images only. It sends only the controls a call sets, so the API applies its defaults to the rest. Both tools control size and shape, background, output format and thinking level; `imageedit` adds 1 to 14 references, a black-and-white inpainting mask and upscaling. [Gemini API inputs](tool-reference.md#gemini-api-inputs) lists each argument with its values and defaults, and the combinations the plugin refuses before a request.
+The request asks for images only. It sends only the controls a call sets, so the API applies its defaults to the rest. Both tools control size and shape, background, output format, thinking level and Google Search grounding; `imageedit` adds 1 to 14 references, a black-and-white inpainting mask and upscaling. [Gemini API inputs](tool-reference.md#gemini-api-inputs) lists each argument with its values and defaults, and the combinations the plugin refuses before a request.
 
 `imagegen_models({ provider: "gemini-api" })` answers locally, without a key, permission request or network request. The lookup describes the model, its controls, limits and defaults, and the [excluded capabilities](#gemini-api-exclusions).
 
@@ -249,9 +249,19 @@ The plugin limits the largest edits, because the API returns every image in one 
 - `task: "upscale"` to `4K` takes at most four references.
 - Other raster edits without a mask accept up to `4K`.
 
-Masked edits and SVG output accept only `1K` or `2K`, because a masked edit keeps the size of its base image and the API caps SVG layers at 2K.
+Masked edits accept only `1K` or `2K`, because a masked edit keeps the size of its base image. SVG output accepts the request tiers `1K` or `2K` only.
 
 The API adds its own limits. An 8K upscale needs a reference at the 2K tier or larger, so upscale smaller images to 2K first. A masked edit needs an opaque base image between 512x512 and the 2K budget, and a mask with at least one white pixel. The API rejects these requests with an error before generating.
+
+### Gemini API SVG output
+
+With `output_format: "svg"`, the API returns the SVG and a flattened PNG preview, and the plugin saves each one that passes its checks; see [several returned images](tool-reference.md#several-returned-images) for partial failures. From a text prompt, layered SVGs may embed PNG, JPEG or WebP layers and import Google Fonts `css2` style sheets; a browser that opens such a file directly fetches the fonts from Google. The saved SVG gets the shared [SVG checks](tool-reference.md#output-files).
+
+### Gemini API Search grounding
+
+With `grounding: "web"` or `"web_and_image"`, the model can search Google before it draws, which helps with current or factual subjects. Grounding is off unless a call sets it. A grounded call can bill Google Search requests on top of the image; Google's pricing page lists the rate. Image search can't search for people.
+
+When Google returns Search Suggestions, the plugin saves them unmodified as an HTML file beside the first saved image, such as `poster.search.html` beside `poster.png`. The result message names that file and tells the agent to show the suggestions to the user together with the image, unmodified, as the Gemini API Terms require. Showing them is up to the agent and the application that displays its output; the plugin only saves the file and passes on the instruction. [Gemini API Search grounding](tool-reference.md#gemini-api-search-grounding) describes the request, the saved file and the result message.
 
 ### Gemini API exclusions
 
@@ -259,12 +269,11 @@ The plugin leaves out these Gemini API capabilities:
 
 | Capability | Reason |
 | --- | --- |
-| Google Search and Image Search grounding | The Gemini API Terms require grounded results to be displayed with their Search Suggestions to the end user who sent the prompt. A tool that saves files and returns paths can't display them. |
 | Multi-turn editing, thought signatures and the Interactions API | Each call is one stateless request. Pass the previous result to `imageedit` to continue. |
 | Batch API | Batch jobs finish asynchronously. The image tools wait for and save the result in the same call. |
 | Several candidates per request | The API rejects `candidateCount` above 1 for this model with "Multiple candidates is not enabled". |
 | Video input | References are still PNG, JPEG or WebP images. |
-| Thought text and other text output | The plugin saves images only and skips thought and text parts. |
+| Thought text and other text output | The plugin skips thought and text parts. Search Suggestions come from grounding metadata and are saved separately. |
 | `512` size | The API rejects it for this model. |
 | Other Gemini image models | `model` accepts only `gemini-nano-banana-3`. |
 

@@ -284,10 +284,12 @@ If any returned image fails its checks or can't be saved, the plugin still tries
 
 ### Provider-reported settings and warnings
 
-On Codex, the OpenAI Images API, NanoGPT and `opencode`, the result message can add what the provider's response reports about the request. Gemini API results report only the plugin's own measurements of the saved files. The plugin copies only a bounded selection:
+On Codex, the OpenAI Images API, NanoGPT and `opencode`, the result message can add what the provider's response reports about the request. From those providers, the plugin copies only a bounded selection:
 
 - **Settings:** `size`, `quality`, `background` and output format, shown as `Provider reported: ...`, and only when the value has a known form, such as `1024x1024`, `high`, `transparent` or `png`. No other field of the response is copied.
 - **Warnings:** up to four, each shown as `Provider warning: "..."`. A warning longer than 160 characters, with characters other than letters, digits, spaces and basic punctuation, or with text that looks like a credential or token is replaced by `Provider warning omitted.` Warnings after the fourth are only counted.
+
+Gemini API results report the plugin's measurements and can include [Google Search grounding](#gemini-api-search-grounding) information.
 
 On Codex, the OpenAI Images API, NanoGPT and `opencode`, a response without images still reports its filtered warnings in the error. On the Gemini API it names the block or finish reason; see [Gemini API responses and errors](#gemini-api-responses-and-errors). Reported settings are the provider's statement; the plugin verifies only the saved file's measured format and size.
 
@@ -341,7 +343,7 @@ Provider HTTP errors include the tool, model, status, bounded error code and mes
 
 Use `provider: "gemini-api"` with the following arguments:
 
-- `imagegen`: required `prompt` and `out`; optional `model`, `aspect_ratio`, `resolution`, `background`, `output_format`, `thinking_level` and `preview`.
+- `imagegen`: required `prompt` and `out`; optional `model`, `aspect_ratio`, `resolution`, `background`, `output_format`, `thinking_level`, `grounding` and `preview`.
 - `imageedit`: the same, with a required list of 1 to 14 `images`, an optional `mask` and an optional `task`.
 - `imagegen_models`: `imagegen_models({ provider: "gemini-api" })` answers locally, without a key or network request. The lookup describes the model, its controls, limits and defaults, and the [excluded capabilities](backends.md#gemini-api-exclusions).
 
@@ -355,6 +357,7 @@ Use `provider: "gemini-api"` with the following arguments:
 | `background` | Both | Optional `auto`, `opaque` or `transparent`. Unset sends nothing, and the model decides. |
 | `output_format` | Both | Optional `png`, `jpeg` or `svg`. Unset sends nothing, and the API returns JPEG for opaque images and PNG for transparent ones. |
 | `thinking_level` | Both | Optional `minimal`, `medium` or `high`. Unset uses the API default, `medium`. Thinking tokens can incur charges. |
+| `grounding` | Both | Optional `web` or `web_and_image`. Unset sends no search tool. See [Gemini API Search grounding](#gemini-api-search-grounding). |
 | `images` | `imageedit` | Required. 1 to 14 PNG, JPEG or WebP references, local paths or [HTTPS URLs](#reference-urls), sent in order. Each encoded data URL is limited to 20,971,520 characters. |
 | `mask` | `imageedit` | Optional black-and-white PNG for `images[0]`: white marks the area to edit. This is the opposite of the OpenAI Images API's mask. See [inpainting mask](#inpainting-mask). |
 | `task` | `imageedit` | Optional `upscale`. See [Gemini API upscaling](#gemini-api-upscaling). |
@@ -381,12 +384,14 @@ The plugin's response-size limits for `4K` and `8K` are listed under [Gemini API
 
 ### Gemini API SVG layering
 
-`output_format: "svg"` asks the API for layered vector artwork. The response holds an SVG followed by a flattened PNG preview, and the plugin saves both: the SVG at `out`, such as `logo.svg`, and the preview as `logo-1.png`. SVG output takes `resolution` `1K` or `2K` and any `aspect_ratio`. It refuses `4K`, `8K` and custom sizes, because the API caps the embedded layers at 2K. It also refuses `background: "transparent"`; for a clear background, ask for it in the prompt as described under [transparent backgrounds](#transparent-backgrounds).
+`output_format: "svg"` asks the API for layered vector artwork. The response holds an SVG followed by a flattened PNG preview, and the plugin saves both: the SVG at `out`, such as `logo.svg`, and the preview as `logo-1.png`. SVG output takes `resolution` `1K` or `2K` and any `aspect_ratio`. It refuses `4K`, `8K` and custom sizes. It also refuses `background: "transparent"`; for a clear background, ask for it in the prompt as described under [transparent backgrounds](#transparent-backgrounds).
 
-The saved SVG gets the same [SVG checks](#output-files) as OpenAI SVG output, and the plugin doesn't relax them for this provider. In direct API requests, SVG layering behaved differently with and without a reference:
+The saved SVG gets the same [SVG checks](#output-files) as OpenAI SVG output. In direct API requests, SVG layering behaved differently with and without a reference:
 
-- From a text prompt alone, the SVG embedded raster layers as PNG data URLs in `<image>` elements, and one SVG imported a Google Fonts style sheet with `@import`. The plugin refuses both. It still saves the PNG preview, which then takes the requested path with a `.png` extension. The call fails, and the error lists the saved preview and the SVG's error as `Image 1: ...`.
-- With a reference image passed to `imageedit`, the SVG was pure vector and passed the checks.
+- From a text prompt alone, the SVG embedded raster layers as PNG or JPEG data URLs in `<image>` elements, and one SVG imported Google Fonts style sheets with `@import`. The checks allow both forms, so the plugin saves the SVG with them, and the PNG preview beside it. A browser that opens such an SVG directly fetches its fonts from Google (`fonts.googleapis.com` and `fonts.gstatic.com`).
+- With a reference image passed to `imageedit`, the SVG was pure vector.
+
+When an SVG fails the checks, the plugin still saves the PNG preview, which then takes the requested path with a `.png` extension. The call fails, and the error lists the saved preview and the SVG's error as `Image 1: ...`.
 
 For a pure vector SVG, pass a reference image to `imageedit` with `output_format: "svg"`.
 
@@ -401,6 +406,18 @@ Layer decomposition, object segmentation, dense maps such as depth, normals or i
 
 In direct API requests, one decomposition returned five PNG layers and one segmentation returned four PNG cut-outs. Counts depend on the image and prompt.
 
+### Gemini API Search grounding
+
+`grounding` adds Google Search to the request as a tool. `web` sends `tools: [{ googleSearch: {} }]`. `web_and_image` also searches images and sends `tools: [{ googleSearch: { searchTypes: { webSearch: {}, imageSearch: {} } } }]`. Image search can't search for people. A grounded call can bill Google Search requests on top of the image. The plugin refuses `grounding` with `output_format: "svg"` and with `task: "upscale"`, which Google documents as incompatible, and leaves other combinations to the API.
+
+The model decides whether to search. When the response carries Search Suggestions (`groundingMetadata.searchEntryPoint.renderedContent`), the plugin saves that HTML unmodified as UTF-8 beside the first saved image, named after it with `.search.html`: `poster.png` gets `poster.search.html`, and a versioned `poster-v2.png` gets `poster-v2.search.html`. An existing file is never overwritten; the name gets a `-vN` suffix before `.search.html` instead. The file is saved only after at least one image was saved, also when the call was cancelled after that. It is not an image, so `outputs` doesn't list it and the result keeps its usual shape.
+
+The result message then names the file and says: "Show these Google Search Suggestions to the user together with the image, unmodified (Gemini API Terms)." This also applies with `preview: true`. The message also lists up to five web sources, each by title and its `vertexaisearch.cloud.google.com/grounding-api-redirect/` link. A title or link in another form is left out, not shortened, and the message counts the web sources it doesn't show and the image-search sources. It doesn't repeat the search queries, which the Search Suggestions already show.
+
+When a grounded call returns no Search Suggestions, the message says so and no `.search.html` file is saved. In direct API requests, a prompt about a recent box-office result searched and returned about 4,700 characters of Search Suggestions and three web sources, while "A red apple on a wooden table." returned no grounding data.
+
+The plugin refuses to save Search Suggestions larger than 64 KiB. When they are too large or can't be written, the images stay saved and the call fails with their paths and a `Search Suggestions: ...` error, like any [partial failure](#several-returned-images).
+
 ### Gemini API refused combinations
 
 The plugin refuses these combinations during argument validation, before permission is requested or anything is sent:
@@ -409,16 +426,17 @@ The plugin refuses these combinations during argument validation, before permiss
 | --- | --- |
 | Custom `resolution` (`WIDTHxHEIGHT`) | `aspect_ratio` |
 | `background: "transparent"` | `output_format: "jpeg"` or `"svg"` |
-| `output_format: "svg"` | `resolution` `4K`, `8K` or custom; `mask`; `task: "upscale"` |
+| `output_format: "svg"` | `resolution` `4K`, `8K` or custom; `mask`; `task: "upscale"`; `grounding` |
+| `grounding` | `output_format: "svg"`; `task: "upscale"` |
 | `mask` | `task: "upscale"`; `output_format: "svg"`; `resolution` `4K`, `8K` or custom; `aspect_ratio` |
-| `task: "upscale"` | Missing `resolution`, `1K` or a custom `resolution`; `aspect_ratio`; `mask`; `output_format: "svg"`; `background`; `thinking_level`; a nonempty `prompt` |
+| `task: "upscale"` | Missing `resolution`, `1K` or a custom `resolution`; `aspect_ratio`; `mask`; `output_format: "svg"`; `background`; `thinking_level`; `grounding`; a nonempty `prompt` |
 | `task: "upscale"` with `resolution: "4K"` | More than four `images` |
 | `imageedit` with `resolution: "8K"` | Any call other than `task: "upscale"` with exactly one image |
 | Any call other than `task: "upscale"` | An empty `prompt` |
 
 ## Gemini API responses and errors
 
-The plugin reads the first candidate's parts in order. It skips thought parts and parts without image data, such as text, and saves every image part as described under [several returned images](#several-returned-images). It doesn't filter by type, so an image of a type the provider doesn't save fails its save check. In a response with several images, each failure is reported by position, such as `Image 2: ...`. An ordinary save failure in a one-image response omits the position; an abnormal finish adds an indexed failure even then.
+The plugin reads the first candidate's parts in order. It skips thought parts and parts without image data, such as text, and saves every image part as described under [several returned images](#several-returned-images). It doesn't filter by type, so an image of a type the provider doesn't save fails its save check. In a response with several images, each failure is reported by position, such as `Image 2: ...`. A single-image save failure normally omits the position. A grounding report or an abnormal finish can produce an indexed error even for one image.
 
 - **No image:** when the API blocks the prompt or returns no image, the error starts with `Gemini API returned no image`. It names each reported block or finish reason that has a recognized form, such as `IMAGE_SAFETY`, `IMAGE_PROHIBITED_CONTENT`, `NO_IMAGE` or `SAFETY`, and otherwise reports `an unrecognized blockReason` or `an unrecognized finishReason`. It adds the finish message, cut to 300 characters, when there is one. Nothing is saved.
 - **Images with an abnormal finish:** when the response holds images but finished for a reason other than `STOP`, the valid images are saved and kept, and the call fails with the finish reason as an extra indexed error.

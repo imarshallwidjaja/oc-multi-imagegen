@@ -182,7 +182,7 @@ describe("OpenCode 2 backend selection", () => {
       pluginOptions: { backends: ["codex", "openai-api", "nano-gpt", "gemini-api"] },
     })
 
-    expect([...integrations.keys()]).toEqual(["openai-images", "nano-gpt-images", "google-images"])
+    expect([...integrations.keys()]).toEqual(["openai-images", "nano-gpt-images", "gemini-images"])
   })
 
   test("each of several backends asks for permission on its own resource and uses its own credential", async () => {
@@ -341,7 +341,7 @@ describe("shared image providers", () => {
     const network = stubFetch()
     const { calls, toolNamed, run } = await loadV2Tool({
       directory: dir,
-      integrations: { "openai-images": {}, "nano-gpt-images": {}, "google-images": {} },
+      integrations: { "openai-images": {}, "nano-gpt-images": {}, "gemini-images": {} },
     })
     await expect(run(input, undefined, undefined, tool)).rejects.toThrow(reason)
     expect(toolNamed(tool).input.safeParse(input).success).toBe(false)
@@ -353,7 +353,7 @@ describe("shared image providers", () => {
     const { calls, integrations, run, models } = await loadV2Tool({
       pluginOptions: { disabledProviders: ["openai-api", "opencode"] },
     })
-    expect([...integrations.keys()]).toEqual(["nano-gpt-images", "google-images"])
+    expect([...integrations.keys()]).toEqual(["nano-gpt-images", "gemini-images"])
     const { content } = await run({}, undefined, undefined, "imagegen_models")
     expect(content).not.toContain("openai-api")
     expect(content).not.toContain("opencode")
@@ -367,10 +367,10 @@ describe("shared image providers", () => {
     expect(calls.active).toEqual([
       "openai",
       "nano-gpt-images",
-      "google-images",
+      "gemini-images",
       "openai",
       "nano-gpt-images",
-      "google-images",
+      "gemini-images",
     ])
     expect(calls.assert).toEqual([])
   })
@@ -428,7 +428,7 @@ describe("shared image providers", () => {
     const { calls, run } = await loadV2Tool({
       connection: { type: "credential", method: "key" },
       credential: { type: "key", key: "chat-only" },
-      integrations: { "openai-images": {}, "nano-gpt-images": {}, "google-images": {} },
+      integrations: { "openai-images": {}, "nano-gpt-images": {}, "gemini-images": {} },
     })
     const { content } = await run({}, undefined, undefined, "imagegen_models")
     expect(content).toContain("codex: incompatible")
@@ -478,7 +478,7 @@ describe("shared image providers", () => {
     const network = stubFetch()
     const { models, calls } = await loadV2Tool({
       connection: undefined,
-      integrations: { "openai-images": {}, "nano-gpt-images": {}, "google-images": {} },
+      integrations: { "openai-images": {}, "nano-gpt-images": {}, "gemini-images": {} },
       hostImageApi: false,
     })
     const { providers } = (await models({ all: true })).output

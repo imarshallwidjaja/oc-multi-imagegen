@@ -33,7 +33,7 @@ Tool descriptions and schemas define each provider's arguments, formats, default
 
 ## Medium and format
 
-- Charts, diagrams, exact layouts and graphics to recolour or edit later belong in hand-written SVG, code or an icon set. Use model SVG output, where a tool lists it, for a simple scalable icon, logo or illustration. Prompt it like a flat vector illustration: one clear silhouette, flat shapes, few named colours, no photographic texture and no small text. The result is new vector artwork, not an exact trace of any reference. Gemini API SVG layering is most reliable from a reference image: from text alone it often embeds raster layers that the plugin refuses, keeping only the PNG preview.
+- Charts, diagrams, exact layouts and graphics to recolour or edit later belong in hand-written SVG, code or an icon set. Use model SVG output, where a tool lists it, for a simple scalable icon, logo or illustration. Prompt it like a flat vector illustration: one clear silhouette, flat shapes, few named colours, no photographic texture and no small text. The result is new vector artwork, not an exact trace of any reference. Gemini API SVG layering is most reliable from a reference image: from text alone it often embeds raster layers and may import web fonts, so the SVG is not pure vector.
 - Generate rasters for photos, illustrations, textures and concepts.
 - For a short GIF, where a tool lists it, describe one subject and one simple cyclic motion, such as a sway, blink or pulse, that returns to its first pose. Keep the camera and background still. All frames share one pixel budget, so prefer fewer frames or a smaller frame size to more of both.
 - Deliver the requested format; convert only on request.
@@ -77,6 +77,14 @@ Where the tool lists them (the Gemini API `imageedit`), request layers, cut-outs
 - Dense maps (depth, surface normals, instance masks): ask for one map, name its encoding, such as "grayscale depth map, near is white, far is black", and say to keep Image 1's framing so the map aligns. Check the alignment against the original.
 - Vectorization: pass the image as the reference and ask for layered vector artwork with SVG output. Render the SVG and compare it with the reference.
 - Upscaling enlarges an image and does not fix its content. Correct the image first, then upscale it without a text instruction. Check the tool's input requirements for the target size; when the image is too small for it, upscale to an intermediate size first and check that result. Confirm the target size before spending.
+
+## Search grounding
+
+Where the tool lists `grounding` (the Gemini API), use it only when the image depends on current or factual information the model may not know, such as a recent event, product or place. It does not help style or composition. It can bill search requests on top of the image, so count it in the budget.
+
+- Use `web_and_image` only when pictures of the subject help. Image search cannot search for people.
+- When the result names a saved Search Suggestions file, show it to the user together with the image, unmodified. Do not edit, summarize or leave it out. The result says when none were returned; then there is nothing to show.
+- Treat the listed sources as leads, not proof. Check facts that matter in the image yourself.
 
 ## Prompt
 

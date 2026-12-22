@@ -167,6 +167,23 @@ describe("Gemini API requests", () => {
     })
   })
 
+  test.each([
+    ["web", { googleSearch: {} }],
+    ["web_and_image", { googleSearch: { searchTypes: { webSearch: {}, imageSearch: {} } } }],
+  ])("sends grounding %p as the Google Search tool, on both tools", async (grounding, searchTool) => {
+    const fetchMock = stubFetch()
+
+    await generate({ grounding }).result
+    await edit({ grounding }).result
+
+    for (const [, init] of fetchMock.mock.calls) {
+      const body = JSON.parse(init.body as string)
+      expect(body.tools).toEqual([searchTool])
+      expect(body.generationConfig).toEqual({ responseModalities: ["IMAGE"] })
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   test("sends references as inlineData parts in order, split from their data URLs, then the prompt", async () => {
     await writeFile(path.join(dir, "third.webp"), WEBP_BUFFER)
     const fetchMock = stubFetch()
@@ -357,6 +374,22 @@ describe("Gemini API argument validation", () => {
       () => edit({ images: ["base.png"], mask: "mask.png", aspect_ratio: "1:1" }),
       "keeps the base image's shape",
     ],
+    [
+      "grounding with SVG output",
+      () => generate({ grounding: "web", output_format: "svg" }),
+      "svg output takes no grounding",
+    ],
+    [
+      "grounding with SVG output on imageedit",
+      () => edit({ grounding: "web_and_image", output_format: "svg" }),
+      "svg output takes no grounding",
+    ],
+    [
+      "an upscale with grounding",
+      () => edit({ prompt: "", task: "upscale", resolution: "2K", grounding: "web" }),
+      "task upscale takes no grounding",
+    ],
+    ["an unknown grounding mode", () => generate({ grounding: "image" }), "at grounding"],
     ["an unknown task", () => edit({ task: "segment" }), "at task"],
     ["a size on imageedit", () => edit({ size: "1024x1024" }), "takes resolution"],
   ])("refuses %s before permission or any request", async (_name, call, message) => {
@@ -578,7 +611,7 @@ describe("Gemini API responses", () => {
         {
           error: {
             code: 400,
-            message: `API key not valid. Please pass a valid API key. (${KEY})`,
+            message: `API key not valid. Please pass a valid API key ${KEY}.`,
             status: "INVALID_ARGUMENT",
             details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_INVALID" }],
           },
@@ -587,10 +620,26 @@ describe("Gemini API responses", () => {
       ),
     )
 
-    await expect(generate().result).rejects.toThrow(
-      "Gemini API request failed (HTTP 400 INVALID_ARGUMENT): API key not valid. Please pass a valid API key. ([redacted]). Do not retry; the operator needs to check the Gemini API key.",
+    const error = await rejectionOf(generate().result)
+
+    expect(error.message).toBe(
+      "Gemini API request failed (HTTP 400 INVALID_ARGUMENT): API key not valid. Please pass a valid API key [redacted]. Do not retry; the operator needs to check the Gemini API key.",
     )
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(["!", "?"])("ends a message closing with %p in one full stop before the hint", async (mark) => {
+    stubFetch(() =>
+      Response.json(
+        { error: { code: 400, message: `Request rejected${mark}`, status: "INVALID_ARGUMENT" } },
+        { status: 400 },
+      ),
+    )
+
+    const error = await rejectionOf(generate().result)
+
+    expect(error.message).toContain("(HTTP 400 INVALID_ARGUMENT): Request rejected. ")
+    expect(error.message).not.toContain(`rejected${mark}`)
   })
 
   test("reports another rejection with Google's bounded message", async () => {
@@ -630,6 +679,197 @@ describe("Gemini API responses", () => {
   })
 })
 
+describe("Gemini API grounding responses", () => {
+  const SUGGESTIONS =
+    '<style>.container{display:flex}</style><div class="container"><a class="chip" href="https://www.google.com/search?q=highest+grossing+film+2025">highest grossing film 2025</a></div>\n'
+  const redirect = (token: string) => `https://vertexaisearch.cloud.google.com/grounding-api-redirect/${token}`
+  const grounded =
+    (metadata: Record<string, unknown>, parts: unknown[] = [part(PNG_BUFFER)]) =>
+    () =>
+      Response.json(candidate(parts, { groundingMetadata: metadata }))
+  const entryPoint = { searchEntryPoint: { renderedContent: SUGGESTIONS } }
+  const duty =
+    "Show these Google Search Suggestions to the user together with the image, unmodified (Gemini API Terms)."
+
+  test("saves the Search Suggestions unmodified beside the image and tells the agent to show them", async () => {
+    stubFetch(grounded(entryPoint))
+
+    const { outputs, message } = await generate({ grounding: "web" }).result
+
+    const html = path.join(dir, "cat.search.html")
+    expect(await readFile(html, "utf8")).toBe(SUGGESTIONS)
+    // The HTML file is not an image: outputs lists the image alone, so the result keeps its single-image shape.
+    expect(outputs).toEqual([{ out: path.join(dir, "cat.png"), versioned: false }])
+    expect(message).toContain(`Google Search Suggestions (HTML) saved to ${html}. ${duty}`)
+    expect((await listed()).sort()).toEqual(["cat.png", "cat.search.html"])
+  })
+
+  test("keeps the instruction when an inline preview is requested", async () => {
+    stubFetch(grounded(entryPoint))
+
+    const { message, preview } = await generate({ grounding: "web_and_image", preview: true }).result
+
+    expect(preview?.bytes).toEqual(PNG_BUFFER)
+    expect(message).toContain(duty)
+  })
+
+  test("versions the Search Suggestions name instead of overwriting an existing file", async () => {
+    await writeFile(path.join(dir, "cat.search.html"), "earlier")
+    stubFetch(grounded(entryPoint))
+
+    const { message } = await generate({ grounding: "web" }).result
+
+    expect(await readFile(path.join(dir, "cat.search.html"), "utf8")).toBe("earlier")
+    expect(await readFile(path.join(dir, "cat-v2.search.html"), "utf8")).toBe(SUGGESTIONS)
+    expect(message).toContain(`saved to ${path.join(dir, "cat-v2.search.html")}.`)
+  })
+
+  test("shows up to five web sources, dropping titles and links outside their forms, and counts image sources", async () => {
+    const token = "AUZIYQEgsUybILquGO-Zgr7ubc7lnshmt2t2l6WtVH9O_tgjoHkF"
+    const chunks = [
+      { web: { uri: redirect(token), title: "youtube.com" } },
+      { web: { uri: "https://evil.example/page?q=1", title: "Box office (2025)" } },
+      { web: { uri: redirect(`${token}?x=1`), title: `<b>${KEY}</b>` } },
+      { web: { uri: redirect(KEY), title: KEY } },
+      { web: { title: "box office ".repeat(10).slice(0, 101) } },
+      { web: { uri: redirect("sixth"), title: "sixth.example" } },
+      { image: { uri: "https://images.example/a.png" } },
+      { image: { uri: "https://images.example/b.png" } },
+    ]
+    stubFetch(
+      grounded({
+        ...entryPoint,
+        groundingChunks: chunks,
+        webSearchQueries: ["highest grossing film of 2025 secret-query"],
+      }),
+    )
+
+    const { message } = await generate({ grounding: "web_and_image" }).result
+
+    expect(message).toContain(`Web sources: "youtube.com" ("${redirect(token)}"), "Box office (2025)".`)
+    expect(message).toContain("4 more web sources were not shown.")
+    expect(message).toContain("2 image-search sources were returned.")
+    for (const hidden of [KEY, "evil.example", "images.example", "sixth", "secret-query", "<b>", "?x=1"]) {
+      expect(message).not.toContain(hidden)
+    }
+  })
+
+  test.each([
+    "sk-proj-abc123",
+    "Bearer abc123",
+    "token",
+    "my secret value",
+    "api key",
+    "A".repeat(40),
+    "https://evil.example/page",
+    "evil.example:8080",
+  ])("drops the source title %p and counts a source with nothing left to show", async (title) => {
+    stubFetch(grounded({ ...entryPoint, groundingChunks: [{ web: { title: "Kept title" } }, { web: { title } }] }))
+
+    const { message } = await generate({ grounding: "web" }).result
+
+    expect(message).toContain('Web sources: "Kept title". 1 more web source was not shown.')
+    expect(message).not.toContain(title)
+  })
+
+  test.each([
+    ["a newline after the token", `${redirect("abc")}\n`],
+    ["a prefix", `x${redirect("abc")}`],
+    ["a suffix path", `${redirect("abc")}/evil`],
+    ["a query", `${redirect("abc")}?q=1`],
+    ["a fragment", `${redirect("abc")}#top`],
+    ["a port", "https://vertexaisearch.cloud.google.com:443/grounding-api-redirect/abc"],
+    ["an uppercase scheme", "HTTPS://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"],
+    ["a 513-character token", redirect("a".repeat(513))],
+  ])("shows the title alone when the source link has %s", async (_, uri) => {
+    stubFetch(grounded({ ...entryPoint, groundingChunks: [{ web: { uri, title: "Box office" } }] }))
+
+    const { message } = await generate({ grounding: "web" }).result
+
+    expect(message).toContain('Web sources: "Box office".')
+    expect(message).not.toContain("grounding-api-redirect")
+  })
+
+  test("shows a source link with a 512-character token", async () => {
+    const uri = redirect("a".repeat(512))
+    stubFetch(grounded({ ...entryPoint, groundingChunks: [{ web: { uri, title: "Box office" } }] }))
+
+    const { message } = await generate({ grounding: "web" }).result
+
+    expect(message).toContain(`Web sources: "Box office" ("${uri}").`)
+  })
+
+  test("says no Search Suggestions were returned and saves no file when the model did not search", async () => {
+    stubFetch()
+
+    const { message } = await generate({ grounding: "web" }).result
+
+    expect(message).toContain("Grounding was requested, but no Search Suggestions were returned, so none were saved.")
+    expect(message).not.toContain(duty)
+    expect(await listed()).toEqual(["cat.png"])
+  })
+
+  test.each([
+    ["an object", { html: SUGGESTIONS }],
+    ["an empty string", ""],
+  ])("treats Search Suggestions given as %s as not returned", async (_, renderedContent) => {
+    stubFetch(grounded({ searchEntryPoint: { renderedContent } }))
+
+    const { message } = await generate({ grounding: "web" }).result
+
+    expect(message).toContain("no Search Suggestions were returned")
+    expect(message).not.toContain(duty)
+    expect(await listed()).toEqual(["cat.png"])
+  })
+
+  test("saves no Search Suggestions when no image was saved", async () => {
+    // Two images, so the batch path runs to its end with nothing saved.
+    const bad = part(Buffer.from("not an image"))
+    stubFetch(grounded(entryPoint, [bad, bad]))
+
+    const error = await rejectionOf(generate({ grounding: "web" }).result)
+
+    expect(error.message).toContain("unsupported image type")
+    expect(error.message).not.toContain(duty)
+    expect(await listed()).toEqual([])
+  })
+
+  test("keeps the image and rejects with its path when the Search Suggestions are over 64 KiB", async () => {
+    stubFetch(grounded({ searchEntryPoint: { renderedContent: "x".repeat(64 * 1024 + 1) } }))
+
+    const error = await rejectionOf(generate({ grounding: "web" }).result)
+
+    expect(error).toBeInstanceOf(ImageBatchError)
+    expect((error as ImageBatchError).outputs).toEqual([{ out: path.join(dir, "cat.png"), versioned: false }])
+    expect(error.message).toContain(
+      "Search Suggestions: they are 65537 bytes, over the 65536-byte limit, and were not saved",
+    )
+    expect(error.message).toContain("Do not repeat the call unchanged.")
+    expect(await listed()).toEqual(["cat.png"])
+  })
+
+  // "€" is three UTF-8 bytes, so these sizes are bytes, not characters.
+  test.each([
+    ["ASCII", "x".repeat(64 * 1024)],
+    ["multi-byte", `${"€".repeat(21845)}x`],
+  ])("saves exactly 64 KiB of %s Search Suggestions", async (_, text) => {
+    stubFetch(grounded({ searchEntryPoint: { renderedContent: text } }))
+
+    await generate({ grounding: "web" }).result
+
+    expect(await readFile(path.join(dir, "cat.search.html"), "utf8")).toBe(text)
+  })
+
+  test("measures the 64 KiB limit in UTF-8 bytes", async () => {
+    stubFetch(grounded({ searchEntryPoint: { renderedContent: "€".repeat(21846) } }))
+
+    const error = await rejectionOf(generate({ grounding: "web" }).result)
+
+    expect(error.message).toContain("Search Suggestions: they are 65538 bytes, over the 65536-byte limit")
+    expect(await listed()).toEqual(["cat.png"])
+  })
+})
+
 describe("imagegen_models for the Gemini API", () => {
   // The default load shares the tools between providers, so per-provider tool descriptions do not reach the agent;
   // the structured answer has to carry the guidance.
@@ -653,18 +893,42 @@ describe("imagegen_models for the Gemini API", () => {
     const edit = info.details?.find((detail) => detail.tool === "imageedit")
     expect(edit?.properties.task).toMatchObject({ anyOf: [{ enum: ["upscale"] }, { type: "null" }] })
     expect(edit?.properties.images).toMatchObject({ maxItems: 14 })
-    for (const cue of ["Google Search grounding", "several candidates", "512 size"]) {
-      expect(info.guidance).toContain(cue)
-    }
+    for (const cue of ["several candidates", "512 size"]) expect(info.guidance).toContain(cue)
+    expect(info.models[0].controls).toContain("grounding")
+    expect(edit?.properties.grounding).toMatchObject({
+      description: expect.stringContaining("cannot search for people"),
+    })
     const generateNotes = info.details?.find((detail) => detail.tool === "imagegen")?.notes
-    expect(generateNotes).toContain("SVG layering from text often embeds raster layers")
+    expect(generateNotes).toContain("fetches those fonts from Google")
     expect(generateNotes).not.toContain("layer decomposition")
-    for (const cue of ["SVG layering from text often embeds raster layers", "layer decomposition", "segmentation"]) {
+    for (const cue of ["fetches those fonts from Google", "layer decomposition", "segmentation"]) {
       expect(edit?.notes).toContain(cue)
     }
     expect(text).toContain("opposite of an alpha mask")
     expect([...loaded.calls.assert, ...loaded.calls.active, ...loaded.calls.resolve]).toEqual([])
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  // Discovery without a provider keeps each provider's guidance but not its tool notes, so the guidance carries the
+  // grounding duties.
+  test("states the grounding duties in the multi-provider discovery answer", async () => {
+    const loaded = await loadV2Tool({ directory: dir })
+
+    const { output } = await loaded.models({})
+
+    const info = output.providers.find((entry) => entry.provider === "gemini-api")
+    expect(output.providers.length).toBeGreaterThan(1)
+    expect(info?.details).toBeUndefined()
+    const [offered, excluded] = info?.guidance.split("Not offered:") ?? []
+    for (const cue of [
+      "Opt-in grounding",
+      "can bill Google Search requests",
+      ".search.html must be shown to the user with the image, unmodified",
+      "image search cannot search for people",
+    ]) {
+      expect(offered).toContain(cue)
+    }
+    expect(excluded).not.toContain("grounding")
   })
 
   // Another provider may be disabled, so the Gemini descriptions explain the contrast without naming one.

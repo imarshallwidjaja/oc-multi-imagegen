@@ -85,6 +85,18 @@ describe("packaged skill", () => {
     expect(content).not.toMatch(/\b[1248]K\b/)
   })
 
+  test("teaches when to ground a prompt and that Search Suggestions are shown unmodified", async () => {
+    const { content } = await loadPackagedSkill()
+
+    for (const cue of [
+      "use it only when the image depends on current or factual information",
+      "Image search cannot search for people.",
+      "show it to the user together with the image, unmodified",
+    ]) {
+      expect(content).toContain(cue)
+    }
+  })
+
   test.each([
     ["has no frontmatter", "# Body\n", "no frontmatter"],
     [

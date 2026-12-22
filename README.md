@@ -71,7 +71,7 @@ Your agent can [look up one model](docs/tool-reference.md#model-discovery) for i
 | `codex` | Your OpenCode ChatGPT sign-in | Seven size presets | Local defaults and limits. Model and quality overrides are unverified |
 | `openai-api` | A dedicated OpenAI Images API key | Native pixel sizes, SVG or GIF output from both tools, an inpainting mask for `imageedit`, and `complexity` and `output_compression` on both | Lists the key's models live |
 | `nano-gpt` | A dedicated NanoGPT API key | A curated choice of models, each with its own controls | Describes the curated models locally |
-| `gemini-api` | A dedicated Gemini API key on the paid tier | Nano Banana 3 with size tiers up to 8K, transparent backgrounds, a black-and-white inpainting mask, upscaling, layered SVG and thinking level | Describes the model locally |
+| `gemini-api` | A dedicated Gemini API key on the paid tier | Nano Banana 3 with size tiers up to 8K, transparent backgrounds, a black-and-white inpainting mask, upscaling, layered SVG, thinking level and Google Search grounding | Describes the model locally |
 | `opencode` | An image model from a provider connected in OpenCode | Aspect ratio and resolution | Lists OpenCode's enabled image models |
 
 All five providers are eligible by default. Use `disabledProviders` to exclude any of them, or restrict the plugin to one with `backend` or `OC_MULTI_IMAGEGEN_BACKEND`. [Provider configuration](docs/backends.md) covers multiple-provider restrictions, authentication and [recorded NanoGPT workflow coverage](docs/backends.md#nanogpt-live-workflow-coverage).

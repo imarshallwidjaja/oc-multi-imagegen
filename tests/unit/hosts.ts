@@ -278,10 +278,12 @@ const GEMINI_NULLS = {
   background: null,
   output_format: null,
   thinking_level: null,
+  grounding: null,
   preview: null,
 }
 const GEMINI_ABSENT = [
   "preview",
+  "tools",
   "generationConfig.imageConfig",
   "generationConfig.responseFormat",
   "generationConfig.thinkingConfig",
@@ -411,7 +413,7 @@ export const FLAVOURS: Flavour[] = [
     response: GEMINI_RESPONSE,
     chargeNote: "Google may already have billed this generation.",
     resource: "gemini-api",
-    provider: "google-images",
+    provider: "gemini-images",
     operations: [
       geminiOperation("imagegen", GEMINI_GENERATE_ARGS, [
         ["a missing prompt", { out: "cat.png" }, "at prompt"],
@@ -544,7 +546,7 @@ export function createV2Context(options: V2Options = {}) {
       connection: { type: "credential", id: "cred_3", method: "key" },
       credential: { type: "key", key: SAVED_NANO_KEY },
     },
-    "google-images": {
+    "gemini-images": {
       connection: { type: "credential", id: "cred_4", method: "key" },
       credential: { type: "key", key: SAVED_GEMINI_KEY },
     },

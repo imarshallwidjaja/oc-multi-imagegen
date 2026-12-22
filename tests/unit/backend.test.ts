@@ -67,9 +67,15 @@ describe("backend tools", () => {
     },
     "nano-gpt": { imagegen: [nanoNoRetry], imageedit: [nanoNoRetry] },
     "gemini-api": {
-      imagegen: ["Do not repeat the call unchanged.", "embeds raster layers or web-font imports"],
+      imagegen: [
+        "Do not repeat the call unchanged.",
+        "fetches those fonts from Google",
+        "show them to the user together with the image, unmodified",
+        "can bill search requests",
+      ],
       imageedit: [
         "Do not repeat the call unchanged.",
+        "show them to the user together with the image, unmodified",
         "opposite of an alpha mask, where transparent pixels mark the edit",
         'task upscale (prompt "")',
       ],
