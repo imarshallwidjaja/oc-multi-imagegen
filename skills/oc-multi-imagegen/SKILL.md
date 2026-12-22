@@ -1,62 +1,100 @@
 ---
 name: "oc-multi-imagegen"
-description: "Use before any image generation or image edit with the imagegen or imageedit tool: choosing raster or code, choosing between creating and editing, labelling reference images, writing the prompt, correcting a result, keeping related images consistent, transparent backgrounds, and checking what came back."
+description: "Use when the operator wants an image made or changed by an image model, or advice on choosing its provider or model: photos, illustrations, model-made GIFs or SVG icons, transparent cut-outs, reference edits, masks, corrections and consistent sets, through the imagegen, imageedit or imagegen_models tools. Not for image-processing code, charts or styling that use no image model."
 ---
 
 # Image generation and editing
 
-The image tools follow reference pixels better than prose. Each call has three parts: references that carry look and geometry, a prompt that carries structure and facts, and a check of the file that came back. The tool descriptions list their arguments and limits.
+Tool descriptions and schemas define each backend's arguments, formats, defaults and limits, and override this skill. Read them before each call.
 
-Every backend has the same two image tools. Create a new image from text with `imagegen`. Change, restyle or combine existing images with `imageedit`, which takes them as reference images. Whenever an existing image should guide the result, including a correction, a sibling in a consistent set or a rendered layout, the call is an `imageedit` call. Where the backend offers `imagegen_models`, use it before choosing a model instead of guessing one; where it lists the account's models live, a listed model is available to the key, not proven to support a format or feature.
+## Authority
 
-When several backends are loaded, pick the backend the operator chose, or the one whose controls the image needs, and say which you used.
+- For advice, do not generate or edit. General advice needs no account access. Before choosing a model or checking availability, use the selected backend's `imagegen_models` where offered and permitted; a lookup spends no image quota.
+- Image calls can cost money or quota. Respect the chosen provider, model, image count and budget, including corrections. Ask before exceeding that scope.
+- The plugin checks the tool permission on its backend. For generation and editing on `opencode` it also checks `generate_image` on the exact model and variant. The built-in tool uses that same model permission. Leave each permission decision to the host and operator.
+- An "OpenAI image API key" means the plugin's `openai-api` backend, not Codex or the host's `generate_image`.
+- Take tool paths from the host's tool list or Code Mode search, never from memory.
+- Prefer plugin tools for precise controls, immediate chaining or collision-safe saves. The built-in `generate_image` runs in the background and may overwrite files. Follow its own instructions and wait for its completion notice. The workflow below applies to the plugin.
 
-## Pick the medium
+## Backend and model
 
-Icons, logos, charts, diagrams, and anything that must scale, be recoloured or be edited later belong in SVG or code, or in an existing icon set. Where the backend generates SVG, use it for a simple icon or logo that must scale, and ask for flat shapes and few colours; charts, diagrams and exact layouts still belong in code. Generate rasters for photos, illustrations, textures and visual concepts. For a short animated GIF, describe the subject, the motion and how the loop returns to its first frame. When a layout needs exact positions, spacing or small text, render it in code and pass the render to `imageedit` as a reference.
+- With several backends, use the operator's choice, else the one with the needed controls; say which.
+- Never guess IDs or silently substitute models. If a requested model cannot meet a requirement, explain the conflict and ask.
+- A configured key does not establish access. A listing shows visibility; verify the operation and controls separately.
+- The OpenAI Images API can receive an unlisted ID. If `imagegen_models` alone returns 403 for missing `api.model.read`, an otherwise authorized request may use the named ID or documented default. OpenAI decides whether to accept it. This exception never overrides a permission denial.
+- NanoGPT: query the local `imagegen_models` catalogue with both `model` and `operation` (`generate` or `edit`). Check controls and limits for that operation even when both use the same ID.
+- `opencode`: use an enabled model `imagegen_models` lists; an edit model must show `edit: yes`, and a `#variant` must be listed.
+- Codex has no model catalog; a model or quality override is a request it may ignore.
 
-## Write the call
+## Medium and format
 
-- A reference can be a local path or an `https://` URL. Pass a URL directly instead of downloading it yourself; each URL asks for the host's `webfetch` permission. Use a local path when the image is already on disk.
-- Label each reference by role in the prompt: "Image 1: approved style; copy its colours and shadows. Image 2: layout at true size; match positions." Say what to borrow and what to leave out.
-- Pass geometry as a picture (a rendered layout, a crop, a sketch). Dimensions written in words come out approximate.
-- Order the prompt: medium and framing, the role of each reference, content in reading order with every visible string in quotes, then hard constraints. For an app screen, state "flat screen capture, no device frame".
-- Assign colour by role and name where colour must not appear; otherwise labels and states get colour-coded on their own.
-- Pick the size or aspect ratio that fits the use.
+- Charts, diagrams, exact layouts and graphics to recolour or edit later belong in hand-written SVG, code or an icon set. Use `imagegen` SVG output, where listed, for a simple scalable icon or logo with flat shapes and few colours. Set an SVG author model only when the operator names one or the API demands one.
+- Generate rasters for photos, illustrations, textures and concepts. For a short GIF where `imagegen` lists it, describe the subject, the motion and how the loop returns to its first frame.
+- Deliver the requested format; convert only on request.
 
-## Chain results
+## References, masks and edit preflight
 
-Each result reports the path it was actually saved to, which can differ from the requested one: the extension follows the returned format, and an existing file gets a `-vN` suffix. Read the file from that path, and pass it as the next `imageedit` reference when it is a PNG, JPEG or WebP, or a GIF that the tool description accepts. An SVG result, or a GIF the tool refuses, cannot be a reference; follow the GIF and SVG steps under "Correct" and "Keep related images consistent".
+`imagegen` takes text only; `imageedit` needs references. Before an edit, correction or sibling, check that both the input and the output fit:
 
-## Correct
+1. Check edit support, reference count, file sizes and types. Use PNG, JPEG or WebP within the tool limits. SVG cannot be a reference. The `opencode` backend accepts GIF input; Codex acceptance is uncertain.
+2. Check the requested output separately. GIF input does not imply GIF output. Only the OpenAI Images API `imagegen` offers GIF and SVG output, without references.
 
-For a PNG, JPEG or WebP result, pass it to `imageedit` as Image 1 and write: "Reproduce Image 1 faithfully: same layout, scale, colours and text. Apply only these corrections: 1. ... 2. ..." Name the region and the exact new values. Batch every fix for an image into one round, because each regeneration can change things you did not mention. Compare the result with the previous version, not only against the requested fix.
+When either fails, such as a photo-guided SVG or animated GIF, explain the conflict and ask. Offer authorized local work in code, or a text-only `imagegen` call where it supports the format and the operator accepts losing the reference. Never silently drop a required reference or change backend or format.
 
-When a GIF or SVG result cannot be a reference image, correct it with a new `imagegen` call in the format the operator asked for: reuse the previous prompt, describe what to keep from the result, and list each correction. Convert a result to another format only when the operator asks for that.
+- Use local paths for files already on disk. Pass HTTPS references and masks directly without downloading them first. The plugin checks `webfetch` for each URL and redirect.
+- References and masks go to the provider. Confirm that uploads of private files to that provider are authorized.
+- References are sent in order. Label each by position and role: "Image 1: approved style; copy its colours and shadows. Image 2: layout at true size; match positions." Say what to borrow and what to leave out.
+- Pass geometry as a picture (rendered layout, crop, sketch); dimensions in words come out approximate. For exact positions, spacing or small text, render the layout in code first.
+- A `mask`, where supported (OpenAI Images API `imageedit`), is a PNG the size of Image 1 after EXIF orientation: alpha 0 over the region to change, opaque elsewhere. Describe the whole result in the prompt.
+- An edit regenerates the whole image, mask or not. When a region must stay pixel-identical or keeps failing, edit or composite locally when authorized, and record the patch.
 
-To confine a change to one region where `imageedit` takes a `mask`, pass a PNG the same pixel size as Image 1 whose fully transparent pixels cover the region to change and whose other pixels are opaque. Describe the whole intended result in the prompt, not only the masked area.
+## Prompt
 
-A reference-guided edit regenerates the whole image, with or without a mask. When a region must stay pixel-identical, or one region keeps failing, edit or composite locally and record that the image was patched.
+- Order: medium and framing, each reference's role, content in reading order with every visible string in quotes, then hard constraints. For an app screen, state "flat screen capture, no device frame".
+- Assign colour by role and name where it must not appear; otherwise labels and states get colour-coded on their own.
+- Small text can be misspelled. When wording matters, draw it afterwards in code.
 
-## Keep related images consistent
+## Controls
 
-Approve one anchor image first, then create each sibling with `imageedit`, passing the anchor as the style reference and labelling its role. When the anchor cannot be a reference image, create each sibling with `imagegen` and repeat the anchor prompt's style description word for word instead. Separate generations drift in layout and detail, so frames that must match each other, such as a storyboard or a before-and-after pair, may be better generated as one numbered grid and cut afterwards.
+Use a control only where the tool lists it for the chosen model and operation. Explicit operator preferences override these defaults.
 
-## Exact text
-
-Large headings usually render correctly; small text can pick up misspellings. When wording matters, leave it out of the generated image and draw it afterwards in code.
+- Choose the supported size, aspect or resolution that fits the brief. Check the actual output dimensions.
+- `complexity` controls planning. A focused edit may need less than a scene with many subjects or text. `quality` controls rendering detail. Choose it for the intended use and budget.
+- PNG suits alpha and lossless detail. For a file-size target, use JPEG or WebP with `output_compression` where supported and check size and artefacts; if still too large, optimise locally when authorized. Never regenerate to hit a byte count.
+- `seed` may help reproduce a result with the same prompt and model; it guarantees neither identical output nor consistency across prompts.
 
 ## Transparency
 
-Where the tool has a `background` argument, set it to `transparent` for an isolated cut-out instead of asking for transparency in the prompt, and ask for one subject with clear margin on every side. The returned alpha can be soft at the edges and across the subject, so process it when a hard cut-out or fully opaque subject is needed. Recheck the alpha after every correction round; do not assume an edit kept it.
+1. Confirm the exact model, operation and output format support transparency. The OpenAI Images API needs PNG or WebP output; prefer PNG. Codex has no `output_format`.
+2. Set `background: "transparent"` on each compatible call, including corrections; prose does not set it. Ask for one subject with clear margin.
+3. If the model lacks that control, omit it even when the tool exposes the field. Prompt-only transparency is uncertain. If transparency is required, explain the limitation and ask before spending.
+4. An opaque PNG warning means the cut-out failed. Silence proves nothing. Read measured PNG alpha and check pixels yourself for unmeasured PNGs or WebP, whose header flag is insufficient. Inspect each result on light and dark backgrounds, including after edits.
+5. Check for a clear background and unintended transparency inside the subject. Preserve the original. If needed and authorized, matte locally; otherwise report the problem without another paid call.
 
-Read the alpha line in each result. A warning that the PNG has no transparent pixels means the cut-out failed: retry or matte it, and report the outcome either way. A PNG whose alpha was not measured, and any WebP, gets no warning, so check those yourself.
+## Calls and outputs
 
-## Check and record
+- Each call requests one image; there is no count argument. Run independent approved calls in parallel. A dependent call, such as an anchor's sibling, waits until that file is saved and checked, and uses the actual returned path you selected; a failure stops its dependents.
+- A call can save several images; count them before planning more. Read every path: each `outputs[].out` when present (it includes the primary), else `out`. Never derive a name; extensions follow the returned format, extras get numbered suffixes, collisions `-vN`.
+- Set `preview: true` for a primary image you want to see; omit it for batches. It attaches only when eligible; no attachment is normal.
+- Where permitted, open every file at full size, cropping dense regions: check quoted strings, colour roles, forbidden content and unrequested changes. Render an SVG to check it; its viewBox is in vector units. For a GIF, check the frames change and the loop closes; the reported size is one frame's. Describe only files you have seen.
+- Read every warning. Keep apart what you requested, what the provider reported (a bounded selection), what the plugin measured (format, size, alpha) and what you saw.
 
-- Open every result at full size and crop dense regions. Read the pixel size the tool reports instead of assuming the requested size.
-- Use `preview: true` only on a single call you need to inspect immediately; leave it false for batches and read the saved files instead.
-- Check each quoted string, the colour roles, everything the prompt forbade, and anything that changed without being asked.
-- For transparency, check the image mode and alpha, and view the result on a light and a dark background.
-- For an SVG, render it and check its shapes, colours and text; its viewBox is in vector units, not pixels. For a GIF, check that the frames change and the loop closes; the reported size is one frame's.
-- Report what the final file is: which images were generated, from which references, and any post-processing such as upscaling, patching or matting. Say so when a result was not checked or differs from the request.
+## Correct
+
+For an authorized correction that passes both edit checks, pass the result to `imageedit` as Image 1: "Reproduce Image 1 faithfully: same layout, scale, colours and text. Apply only these corrections: 1. ... 2. ..." Name regions and exact values. Batch all fixes into one round, since each regeneration can change unmentioned things, and compare with the previous version.
+
+For a GIF or SVG, where text-only generation is compatible and authorized, make a new `imagegen` call in the same format: reuse the prompt, say what to keep and list each correction. Otherwise explain and ask.
+
+## Consistent sets
+
+Choose and verify an anchor first. If it passes both edit checks, use it as the style reference for each sibling. If text-only generation is authorized and fits the brief, repeat the same style description verbatim. Never discard a required reference. For tightly matched frames, consider generating one grid and cutting it locally.
+
+## Failures
+
+- On partial failure, preserve and inspect retained files where permitted. Report saved paths, indexed errors and possible charges, even if no success result was returned. On cancellation, stop; report any retained paths and errors without starting further work.
+- Never resubmit an unchanged failure. Correct a demonstrably invalid input within scope only when the failed attempt could not have been billed. After partial results or uncertain billing, report and ask before any new call.
+- After a permission denial, or an authentication, balance, quota or network failure, stop and report. Do not switch tool, backend or model, or use `generate_image`, to get around it.
+
+## Report
+
+For each final file give its path, backend and model requested, references and roles, checks and results, and any post-processing (upscaling, patching, matting). Say when a result was unchecked or differs from the request.
