@@ -2,6 +2,7 @@ import { z } from "zod"
 import { listFormatNames, RASTER_FORMATS } from "./image-format"
 import { defineInfoTool, describeEditTool, describeGenerationTool, RASTER_MEDIUM } from "./imagegen"
 import { MAX_URL_BYTES } from "./input-image"
+import { type Model, type ModelAnswer, type ModelDetail, toolDetail } from "./models"
 import {
   GENERATION_MOVED_ARGUMENTS,
   IMAGEEDIT_TOOL,
@@ -68,6 +69,8 @@ type FamilySpec = Omit<
 }
 
 // Routes use exact published IDs. A family can use the same ID for both operations and retain explicit edit IDs.
+const editPurpose = (maxReferences: number) => `Edits or combines up to ${maxReferences} reference images.`
+
 function family(spec: FamilySpec): NanoModel[] {
   const {
     generateId,
@@ -90,7 +93,7 @@ function family(spec: FamilySpec): NanoModel[] {
         resolutions: editResolutions ?? shared.resolutions,
         aspectRatios: editAspectRatios ?? shared.aspectRatios,
         notes: [shared.notes, editNotes].filter(Boolean).join(" ") || undefined,
-        purpose: `${purpose} Edits or combines up to ${maxReferences} reference images.`,
+        purpose: `${purpose} ${editPurpose(maxReferences)}`,
         maxReferences,
         referenceMaxBytes,
       }),
@@ -395,7 +398,7 @@ function checkAgainstModel(operation: Operation) {
       if (!control) {
         reject(
           name,
-          `${name} is not supported by ${model.id}, which takes ${controls.map((candidate) => candidate.name).join(", ")}. Omit ${name}, or choose a model that lists it (call ${MODELS_TOOL}).`,
+          `${name} is not supported by ${model.id}, which takes ${controls.map((candidate) => candidate.name).join(", ")}. Omit ${name}, or choose a model that lists it (call ${MODELS_TOOL} with provider "nano-gpt").`,
         )
       } else if (control.values && !control.values.includes(String(value))) {
         reject(
@@ -423,7 +426,7 @@ function modelError(operation: Operation, input: unknown): string {
   const tool = TOOL_OF[operation]
   const ids = modelIds(operation).join(", ")
   if (input === undefined || input === null)
-    return `Missing model. ${tool} requires one of: ${ids}. Call ${MODELS_TOOL} to choose.`
+    return `Missing model. ${tool} requires one of: ${ids}. Call ${MODELS_TOOL} with provider "nano-gpt" to choose.`
   const other =
     typeof input === "string"
       ? MODELS.find((model) => model.operation === OTHER[operation] && model.id === input)
@@ -433,7 +436,7 @@ function modelError(operation: Operation, input: unknown): string {
     return `${other.id} is for ${TOOL_OF[other.operation]}, not ${tool}. Use ${TOOL_OF[other.operation]} with it${same ? `, or ${tool} with ${same.id}` : ""}.`
   }
   const shown = typeof input === "string" ? JSON.stringify(input.slice(0, 80)) : "that value"
-  return `Unsupported ${operation} model ${shown}. Use one of: ${ids}. Call ${MODELS_TOOL} for details.`
+  return `Unsupported ${operation} model ${shown}. Use one of: ${ids}. Call ${MODELS_TOOL} with provider "nano-gpt" for details.`
 }
 
 const optionalControl = (description: string) => z.string().min(1).nullish().describe(description)
@@ -494,34 +497,37 @@ export const editSchema = strictArgs(IMAGEEDIT_TOOL, {
 }).superRefine(checkAgainstModel("edit"))
 
 // The request arguments for one model as JSON Schema, derived from the same entry the validation uses.
-function requestSchema(model: NanoModel) {
-  const properties: Record<string, object> = {
+function requestSchema(model: NanoModel): ModelDetail {
+  const schema = model.operation === "generate" ? generateSchema : editSchema
+  const entry = toolDetail(model.operation, schema, { model: model.id, resolution: model.resolutions[0] })
+  const properties: ModelDetail["properties"] = {
     model: { const: model.id },
-    prompt: {
-      type: "string",
-      minLength: 1,
-      ...(model.maxPromptCodePoints ? { maxLength: model.maxPromptCodePoints } : {}),
-    },
-    out: { type: "string" },
-    preview: { type: "boolean" },
+    // JSON Schema maxLength counts before trimming, so the after-trimming limit stays in prose.
+    prompt: model.maxPromptCodePoints
+      ? {
+          ...entry.properties.prompt,
+          description: `${entry.properties.prompt.description} At most ${model.maxPromptCodePoints} Unicode code points after trimming.`,
+        }
+      : entry.properties.prompt,
+    out: entry.properties.out,
+    preview: entry.properties.preview,
   }
   for (const control of controlsOf(model)) {
-    properties[control.name] = control.values ? { type: "string", enum: control.values } : { type: "integer" }
+    const { description } = entry.properties[control.name]
+    properties[control.name] = control.values
+      ? { type: "string", enum: control.values, description }
+      : { type: "integer", description }
   }
   if (model.operation === "edit") {
     properties.images = {
-      type: "array",
-      minItems: 1,
+      ...entry.properties.images,
       maxItems: model.maxReferences,
-      items: { type: "string", minLength: 1 },
     }
   }
   return {
-    tool: TOOL_OF[model.operation],
-    type: "object",
-    additionalProperties: false,
-    required: ["model", "prompt", "out", ...(model.operation === "edit" ? ["images"] : [])],
+    ...entry,
     properties,
+    notes: describeDetail(model),
   }
 }
 
@@ -531,12 +537,9 @@ const describeReferenceSize = (maxBytes: number) =>
     ? `each at most ${maxBytes} bytes locally (${MAX_URL_BYTES} bytes by https URL)`
     : `each at most ${maxBytes} bytes`
 
-function describeDetail(model: NanoModel, includeSchema = true): string {
+function describeDetail(model: NanoModel): string {
   const same = counterpart(model)
   const lines = [
-    ...(includeSchema
-      ? [`${model.id} (${model.name}, ${model.operation} model, used with ${TOOL_OF[model.operation]})`]
-      : []),
     model.purpose,
     ...(same ? [`The ${same.operation} model of this family is ${same.id} (${TOOL_OF[same.operation]}).`] : []),
     ...controlsOf(model).map((control) =>
@@ -546,7 +549,9 @@ function describeDetail(model: NanoModel, includeSchema = true): string {
     model.requestsPng
       ? "The request asks for PNG output."
       : `The request does not set an output format; native ${SAVED_FORMATS} responses are saved.`,
-    ...(model.maxPromptCodePoints ? [`Prompt: at most ${model.maxPromptCodePoints} characters.`] : []),
+    ...(model.maxPromptCodePoints
+      ? [`Prompt: at most ${model.maxPromptCodePoints} Unicode code points after trimming.`]
+      : []),
     ...(model.operation === "edit"
       ? [
           `References: 1 to ${model.maxReferences} PNG, JPEG or WebP files (local paths or https URLs), ${describeReferenceSize(referenceRules(model).maxBytes)}.`,
@@ -554,12 +559,11 @@ function describeDetail(model: NanoModel, includeSchema = true): string {
       : ["References: none. Use the edit model to change existing images."]),
     ...(model.notes ? [model.notes] : []),
     `Sources: ${MODEL_SOURCES.join(" and ")}. Sampled live workflow coverage and limits: https://github.com/imarshallwidjaja/oc-multi-imagegen/blob/main/docs/backends.md#nanogpt-live-workflow-coverage.`,
-    ...(includeSchema ? ["Arguments (JSON Schema):", JSON.stringify(requestSchema(model), null, 2)] : []),
   ]
   return lines.join("\n")
 }
 
-function describeList(models: readonly NanoModel[], total: number): string {
+function describeList(models: readonly NanoModel[], total: number, distinctIds: number): string {
   const group = (operation: Operation) =>
     models
       .filter((model) => model.operation === operation)
@@ -571,13 +575,12 @@ function describeList(models: readonly NanoModel[], total: number): string {
       )
   const generate = group("generate")
   const edit = group("edit")
-  const distinctIds = new Set(models.map((model) => model.id)).size
   return [
     `NanoGPT operation entries this plugin supports (${models.length} of ${total} shown; ${distinctIds} distinct ID${distinctIds === 1 ? "" : "s"} shown). Controls come from provider documentation and public model metadata. Sampled live workflow coverage: https://github.com/imarshallwidjaja/oc-multi-imagegen/blob/main/docs/backends.md#nanogpt-live-workflow-coverage. Prices vary by model, resolution and quality; check NanoGPT's pricing when cost matters.`,
     ...(generate.length > 0 ? [`New images from text, with ${IMAGEGEN_TOOL}:`, ...generate] : []),
     ...(edit.length > 0 ? [`Changing or combining existing images, with ${IMAGEEDIT_TOOL}:`, ...edit] : []),
     ...(models.length === 0 ? [`No supported model matches. Families: ${FAMILIES.join(", ")}.`] : []),
-    `Call ${MODELS_TOOL} with model set to an exact ID for its control values, limits and argument schema; add operation when the ID serves both tools.`,
+    `Use provider "nano-gpt" for image calls and ${MODELS_TOOL}. Set model to an exact ID for its control values, limits and argument schema; add operation when the ID serves both tools.`,
   ].join("\n")
 }
 
@@ -625,32 +628,49 @@ const searchText = (model: NanoModel) =>
     .join(" ")
     .toLowerCase()
 
-function answerModels(args: z.output<typeof modelsSchema>): string {
-  if (args.model) {
-    const matches = MODELS.filter(
-      (candidate) => candidate.id === args.model && (!args.operation || candidate.operation === args.operation),
-    )
-    if (matches.length === 1) return describeDetail(matches[0])
-    if (matches.length > 1)
-      return [
-        `${args.model} (${matches[0].name}; used with imagegen and imageedit)`,
-        ...matches.map((model) => `${TOOL_OF[model.operation]}:\n${describeDetail(model, false)}`),
-        "Arguments by tool (JSON Schema):",
-        JSON.stringify(
-          Object.fromEntries(matches.map((model) => [TOOL_OF[model.operation], requestSchema(model)])),
-          null,
-          2,
-        ),
-      ].join("\n")
-  }
+function answerModels(args: z.output<typeof modelsSchema>): ModelAnswer {
   const terms = (args.query ?? "").toLowerCase().split(/\s+/).filter(Boolean)
   const matches = MODELS.filter(
     (model) =>
+      (!args.model || model.id === args.model) &&
       (!args.operation || model.operation === args.operation) &&
       (!args.family || model.family === args.family) &&
       terms.every((term) => searchText(model).includes(term)),
   )
-  return describeList(matches, MODELS.length)
+  const byId = new Map<string, Model>()
+  for (const match of matches) {
+    const { id, name, family, purpose, operation } = match
+    const entry = byId.get(id)
+    if (entry) {
+      // family() lists an ID's generate entry before its edit entry, so a repeated ID is the edit.
+      if (match.operation !== "edit") throw new Error(`Duplicate ${operation} entry for ${id}.`)
+      entry.operations.push(operation)
+      entry.purpose = `${entry.purpose} ${editPurpose(match.maxReferences)}`
+    } else {
+      byId.set(id, {
+        id,
+        name,
+        family,
+        purpose,
+        operations: [operation],
+        controls: controlsOf(match).map((c) => c.name),
+      })
+    }
+  }
+  const catalog = {
+    models: [...byId.values()],
+    guidance:
+      "Curated local catalog. Check the exact ID and operation for limits. Omitted controls use provider defaults.",
+  }
+  if (!args.model) return { ...catalog, content: describeList(matches, MODELS.length, byId.size) }
+  return {
+    ...catalog,
+    details: matches.map(requestSchema),
+    content:
+      matches.length === 1
+        ? `${args.model} (${matches[0].name}, ${matches[0].operation} model, used with ${TOOL_OF[matches[0].operation]})`
+        : `${args.model} (${matches[0].name}; used with imagegen and imageedit)`,
+  }
 }
 
 // The no-retry policy leads the description; the rest of the model-choice guidance follows the lead.
@@ -675,7 +695,7 @@ const SIZE_NOT_ENFORCED =
 export function describeNanoImageTool(operation: Operation, requires: string, keyDetail: string): string {
   const description = {
     subject: "NanoGPT",
-    discovery: `Call ${MODELS_TOOL} first.`,
+    discovery: `Call ${MODELS_TOOL} first with provider "nano-gpt".`,
     requires,
     critical: NO_SILENT_RETRY,
     details: [

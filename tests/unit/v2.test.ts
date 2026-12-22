@@ -7,15 +7,7 @@ import { selectBackends } from "../../src/backend"
 import { MAX_PREVIEW_BYTES } from "../../src/output-image"
 import { loadPackagedSkill, SKILL_FILE } from "../../src/skill"
 import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, SVG_BUFFER, WEBP_BUFFER } from "./fixtures"
-import {
-  CHATGPT_BROWSER_CREDENTIAL,
-  ENVIRONMENT_KEY,
-  FLAVOURS,
-  type Flavour,
-  loadV2Tool,
-  SHARED_SIZE,
-  v2ToolContext,
-} from "./hosts"
+import { CHATGPT_BROWSER_CREDENTIAL, ENVIRONMENT_KEY, FLAVOURS, type Flavour, loadV2Tool, SHARED_SIZE } from "./hosts"
 
 isolateEnvironment()
 const originalFetch = globalThis.fetch
@@ -38,11 +30,12 @@ function stubFetch() {
   return fetchMock
 }
 
-const args = { prompt: "a cat", out: "cat.png", size: SHARED_SIZE } as const
+const base = { prompt: "a cat", out: "cat.png", size: SHARED_SIZE } as const
+const args = { provider: "codex", ...base }
 
 describe("OpenCode 2 tool registration", () => {
   test("declares the input schema the model sees", async () => {
-    const { tool } = await loadV2Tool({ directory: dir })
+    const { tool } = await loadV2Tool({ directory: dir, backend: "codex" })
 
     const schema = z.toJSONSchema(tool.input, { target: "draft-2020-12", io: "input" }) as {
       required: string[]
@@ -57,6 +50,7 @@ describe("OpenCode 2 tool registration", () => {
       "model",
       "quality",
       "preview",
+      "provider",
     ])
     for (const property of Object.values(schema.properties)) {
       expect(property.description).toEqual(expect.stringMatching(/\S/))
@@ -118,17 +112,20 @@ describe("OpenCode 2 tool registration", () => {
 
 describe("OpenCode 2 backend selection", () => {
   test.each(FLAVOURS)("registers exactly the tools the $backend backend declares", async (flavour) => {
-    const declared = selectBackends({ backend: flavour.backend })[0].tools
+    const declared = selectBackends({ backend: flavour.backend }).backends[0].tools
 
     const { registered } = await loadV2Tool({ directory: dir, backend: flavour.backend })
     expect(registered.map((tool) => tool.name)).toEqual(declared.map((tool) => tool.name))
     for (const [index, tool] of registered.entries()) {
-      expect(tool.description).toBe(declared[index].description)
-      expect(tool.input).toBe(declared[index].schema)
+      expect(tool.description).toContain(declared[index].description)
+      const args = flavour.operations.find((operation) => operation.tool === tool.name)?.args ?? {}
+      expect(tool.input.safeParse(args).success).toBe(true)
+      expect(tool.input.safeParse({ ...args, provider: flavour.backend }).success).toBe(true)
+      expect(tool.input.safeParse({ ...args, provider: "other" }).success).toBe(false)
       // The namespace makes the Code Mode path tools.image.<name>; the permission override keeps the bare tool name as
       // the permission action, so existing rules for imagegen and imageedit still apply.
       expect(tool.options).toEqual({ namespace: "image", permission: tool.name, codemode: true })
-      expect("output" in tool).toBe(declared[index].kind === "image")
+      expect(tool.output).toBeDefined()
     }
   })
 
@@ -148,23 +145,27 @@ describe("OpenCode 2 backend selection", () => {
     }
   })
 
-  test("registers each of several backends in its own described namespace, in the order the options give", async () => {
+  test("registers three shared tools and describes only the allowed providers", async () => {
     const { namespaces, registered } = await loadV2Tool({
       directory: dir,
       pluginOptions: { backends: ["openai-api", "codex"] },
     })
 
-    expect(namespaces.map((namespace) => namespace.name)).toEqual(["image", "image.openai_api", "image.codex"])
-    expect(namespaces[0].description).toContain("image.openai_api (OpenAI Images API")
-    expect(namespaces[0].description).toContain("image.codex (Codex (ChatGPT sign-in, 7 size presets))")
-    expect(namespaces[2].description).toBe("Codex (ChatGPT sign-in, 7 size presets)")
+    expect(namespaces.map((namespace) => namespace.name)).toEqual(["image"])
+    expect(namespaces[0].description).toContain("openai-api")
+    expect(namespaces[0].description).toContain("codex")
+    expect(namespaces[0].description).not.toContain("nano-gpt")
     expect(registered.map((tool) => [tool.options.namespace, tool.name, tool.options.permission])).toEqual([
-      ["image.openai_api", "imagegen", "imagegen"],
-      ["image.openai_api", "imageedit", "imageedit"],
-      ["image.openai_api", "imagegen_models", "imagegen_models"],
-      ["image.codex", "imagegen", "imagegen"],
-      ["image.codex", "imageedit", "imageedit"],
+      ["image", "imagegen", "imagegen"],
+      ["image", "imageedit", "imageedit"],
+      ["image", "imagegen_models", "imagegen_models"],
     ])
+    for (const tool of registered) {
+      const schema = z.toJSONSchema(tool.input, { io: "input" })
+      expect(schema.properties?.provider).toMatchObject({ enum: ["openai-api", "codex"] })
+      expect(schema.properties).not.toHaveProperty("seed")
+      if (tool.name !== "imagegen_models") expect(schema.required).toContain("size")
+    }
   })
 
   test("registers the integration of every selected key backend", async () => {
@@ -178,14 +179,12 @@ describe("OpenCode 2 backend selection", () => {
 
   test("each of several backends asks for permission on its own resource and uses its own credential", async () => {
     const fetchMock = stubFetch()
-    const { calls, toolNamed } = await loadV2Tool({
+    const { calls, run } = await loadV2Tool({
       directory: dir,
       pluginOptions: { backends: ["codex", "openai-api"] },
     })
-    const context = v2ToolContext(new AbortController().signal)
-
-    await toolNamed("imagegen", "image.openai_api").execute(args, context)
-    await toolNamed("imagegen", "image.codex").execute(args, context)
+    await run({ ...base, provider: "openai-api" })
+    await run(args)
 
     expect(calls.assert.map((request) => [request.action, request.resources])).toEqual([
       ["imagegen", ["openai-api"]],
@@ -225,7 +224,7 @@ describe("OpenCode 2 backend selection", () => {
   })
 
   test("registers no integration for the Codex backend, whose OpenAI integration belongs to the host", async () => {
-    const { integrations, integrationMethods } = await loadV2Tool({ directory: dir })
+    const { integrations, integrationMethods } = await loadV2Tool({ directory: dir, backend: "codex" })
 
     expect([...integrations.keys()]).toEqual([])
     expect(integrationMethods).toEqual([])
@@ -244,6 +243,362 @@ describe("OpenCode 2 backend selection", () => {
       ])
     },
   )
+})
+
+describe("shared image providers", () => {
+  test("publishes flat strict inputs with descriptions, operation-specific controls and all provider IDs", async () => {
+    const { registered } = await loadV2Tool()
+    expect(registered.map((tool) => tool.name)).toEqual(["imagegen", "imageedit", "imagegen_models"])
+    for (const tool of registered) {
+      const schema = z.toJSONSchema(tool.input, { io: "input" })
+      expect(schema).toMatchObject({ type: "object", additionalProperties: false })
+      const fields = schema.properties ?? {}
+      expect(fields.provider).toMatchObject({ enum: ["codex", "openai-api", "nano-gpt", "opencode"] })
+      for (const field of Object.values(fields)) {
+        expect(typeof field === "object" && field.description).toEqual(expect.stringMatching(/\S/))
+      }
+      if (tool.name === "imagegen_models") {
+        expect(schema.required ?? []).toEqual([])
+        expect(Object.keys(fields).sort()).toEqual(["all", "family", "model", "operation", "provider", "query"])
+        expect(z.toJSONSchema(tool.output).properties?.providers).toMatchObject({ type: "array" })
+        continue
+      }
+      const edit = tool.name === "imageedit"
+      expect(schema.required?.sort()).toEqual([...(edit ? ["images"] : []), "out", "prompt", "provider"])
+      expect(fields).toHaveProperty(edit ? "mask" : "frame_count")
+      expect(fields).not.toHaveProperty(edit ? "frame_count" : "mask")
+      for (const name of ["complexity", "output_compression", "aspect_ratio", "aspect", "resolution", "seed"]) {
+        expect(fields).toHaveProperty(name)
+      }
+      for (const cue of ["codex", "openai-api", "nano-gpt", "opencode"]) {
+        expect(typeof fields.model === "object" && fields.model.description).toContain(cue)
+      }
+    }
+  })
+
+  test.each([
+    ["imagegen", base, "provider"],
+    ["imagegen", { ...base, provider: "openai" }, "provider"],
+    ["imagegen", { ...args, output_format: "png" }, "output_format"],
+    ["imagegen", { ...base, provider: "openai-api", frame_count: 3 }, "frame_count"],
+    ["imagegen", { ...base, provider: "nano-gpt", model: "nano-banana-pro" }, "size"],
+    ["imageedit", { ...args, images: ["ref.png"], mask: "mask.png" }, "mask"],
+    ["imagegen_models", { query: "cat" }, "provider"],
+    ["imagegen_models", { all: true, provider: "codex" }, "all"],
+    ["imagegen_models", { all: true, query: "cat" }, "all"],
+    ["imagegen_models", { all: false }, "all"],
+    ["imagegen_models", { provider: "openai-api", operation: "generate" }, "operation"],
+  ] as const)("refuses invalid %s input %p before any access", async (tool, input, reason) => {
+    const network = stubFetch()
+    const { calls, toolNamed, run } = await loadV2Tool({
+      directory: dir,
+      integrations: { "openai-images": {}, "nano-gpt-images": {} },
+    })
+    await expect(run(input, undefined, undefined, tool)).rejects.toThrow(reason)
+    expect(toolNamed(tool).input.safeParse(input).success).toBe(false)
+    expect([...calls.assert, ...calls.sessionGet, ...calls.active, ...calls.resolve, ...calls.modelList]).toEqual([])
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  test("excludes disabled providers from registration, discovery and execution", async () => {
+    const { calls, integrations, run, models } = await loadV2Tool({
+      pluginOptions: { disabledProviders: ["openai-api", "opencode"] },
+    })
+    expect([...integrations.keys()]).toEqual(["nano-gpt-images"])
+    const { content } = await run({}, undefined, undefined, "imagegen_models")
+    expect(content).not.toContain("openai-api")
+    expect(content).not.toContain("opencode")
+    await expect(run({ ...base, provider: "openai-api" })).rejects.toThrow("provider")
+    await expect(run({ provider: "opencode" }, undefined, undefined, "imagegen_models")).rejects.toThrow("provider")
+    expect((await models({ all: true })).output.providers.map((p) => p.provider)).toEqual(["codex", "nano-gpt"])
+    expect(calls.active).toEqual(["openai", "nano-gpt-images", "openai", "nano-gpt-images"])
+    expect(calls.assert).toEqual([])
+  })
+
+  test("reads fresh metadata on discovery only, without exposing connection details or probing accounts", async () => {
+    const network = stubFetch()
+    const saved: { connection?: unknown } = {}
+    const { calls, models } = await loadV2Tool({
+      integrations: {
+        "openai-images": saved,
+        "nano-gpt-images": {
+          connection: { type: "credential", method: "key", status: { status: "needs_auth", message: "PRIVATE" } },
+        },
+      },
+    })
+    expect(calls.active).toEqual([])
+    const discover = async () => {
+      const { text, output } = await models({})
+      expect(JSON.stringify(output)).not.toContain("PRIVATE")
+      expect(output.providers.map((p) => [p.provider, p.source, p.models.length])).toEqual([
+        ["codex", "local", 1],
+        ["openai-api", "unchecked", 0],
+        ["nano-gpt", "local", 13],
+        ["opencode", "unchecked", 0],
+      ])
+      expect(output.next).toContain("all")
+      return text
+    }
+    const first = await discover()
+    expect(first).toContain("codex: provisional")
+    expect(first).toContain("openai-api: missing")
+    expect(first).toContain("nano-gpt: needs_auth")
+    expect(first).toContain("opencode: unchecked")
+    expect(first).toContain('imagegen_models({ provider: "opencode" })')
+    expect(first).not.toContain("PRIVATE")
+    saved.connection = { type: "credential", method: "key", label: "PRIVATE", id: "PRIVATE" }
+    const connected = await discover()
+    expect(connected).toContain("openai-api: saved key")
+    expect(connected).not.toContain("PRIVATE")
+    saved.connection = undefined
+    expect(await discover()).toEqual(first)
+    process.env.OC_MULTI_IMAGEGEN_OPENAI_API_KEY = ENVIRONMENT_KEY
+    const overridden = await discover()
+    expect(overridden).toContain("openai-api: environment override")
+    expect(overridden).not.toContain(ENVIRONMENT_KEY)
+    expect(calls.active.filter((id) => id === "openai-images")).toHaveLength(3)
+    expect([...calls.assert, ...calls.resolve, ...calls.modelList, ...calls.sessionGet]).toEqual([])
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  test("a native OpenAI API key enables neither Codex nor the dedicated Images API", async () => {
+    const network = stubFetch()
+    const { calls, run } = await loadV2Tool({
+      connection: { type: "credential", method: "key" },
+      credential: { type: "key", key: "chat-only" },
+      integrations: { "openai-images": {}, "nano-gpt-images": {} },
+    })
+    const { content } = await run({}, undefined, undefined, "imagegen_models")
+    expect(content).toContain("codex: incompatible")
+    expect(content).toContain("openai-api: missing")
+    await expect(run(args)).rejects.toThrow("not a ChatGPT sign-in")
+    await expect(run({ ...base, provider: "openai-api" })).rejects.toThrow("No OpenAI Images API connection")
+    expect(calls.resolve).toEqual([])
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  test("all asks once per live provider and keeps local models distinct without resolving their credentials", async () => {
+    const network = mock(async (_url: string, _init: RequestInit) =>
+      Response.json({ data: [{ id: "gpt-image-2" }, { id: "gpt-image-2" }, { id: "chat-only" }] }),
+    )
+    globalThis.fetch = network as unknown as typeof fetch
+    const { models, calls } = await loadV2Tool()
+    const { output, text } = await models({ all: true })
+    expect(calls.assert.map(({ action, resources }) => [action, resources])).toEqual([
+      ["imagegen_models", ["openai-api"]],
+      ["imagegen_models", ["opencode"]],
+    ])
+    expect(network.mock.calls.map(([url, init]) => [url, init.method, init.headers])).toEqual([
+      ["https://api.openai.com/v1/models", "GET", { Authorization: "Bearer sk-images" }],
+    ])
+    expect(calls.resolve).toHaveLength(1)
+    expect(calls.modelList).toEqual([{ types: ["image"] }])
+    expect([...calls.generateImage, ...calls.sessionGet]).toEqual([])
+    expect(output.providers.map((p) => [p.provider, p.source, p.models.length])).toEqual([
+      ["codex", "local", 1],
+      ["openai-api", "live", 1],
+      ["nano-gpt", "local", 13],
+      ["opencode", "live", 0],
+    ])
+    expect(output.providers[0].status).toBe("provisional")
+    expect(output.providers[1].models[0].id).toBe("gpt-image-2")
+    expect(output.providers[2].models.find((m) => m.id === "wan2.7-image-pro")?.operations).toEqual([
+      "generate",
+      "edit",
+    ])
+    expect(JSON.stringify(output)).not.toContain("sk-images")
+    expect(JSON.stringify(output)).not.toContain("properties")
+    expect(text).toContain("wan2.7-image-pro")
+  })
+
+  test("all skips unavailable live providers and reports local entries without a key or OAuth", async () => {
+    const network = stubFetch()
+    const { models, calls } = await loadV2Tool({
+      connection: undefined,
+      integrations: { "openai-images": {}, "nano-gpt-images": {} },
+      hostImageApi: false,
+    })
+    const { providers } = (await models({ all: true })).output
+    expect(providers.map((p) => [p.status, p.models.length])).toEqual([
+      ["missing", 1],
+      ["missing", 0],
+      ["missing", 13],
+      ["unavailable", 0],
+    ])
+    expect([...calls.assert, ...calls.resolve, ...calls.modelList]).toEqual([])
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  test("all reports failed and empty catalogs without raw errors, retries or exact-lookup advice", async () => {
+    const network = mock(async () => new Response("PRIVATE", { status: 403 }))
+    globalThis.fetch = network as unknown as typeof fetch
+    const { models } = await loadV2Tool({
+      imageModels: async () => {
+        throw new Error("PRIVATE")
+      },
+    })
+    const result = await models({ all: true })
+    expect(result.output.providers.map((p) => p.source)).toEqual(["local", "failed", "local", "failed"])
+    expect(JSON.stringify(result)).not.toContain("PRIVATE")
+    expect(network).toHaveBeenCalledTimes(1)
+    const failing = await loadV2Tool({
+      backend: "opencode",
+      imageModels: async () => {
+        throw new Error("PRIVATE")
+      },
+    })
+    const failed = await failing.models({ all: true })
+    expect(failed.output.providers[0]).toMatchObject({ source: "failed", models: [] })
+    expect(failed.output.next).toContain(
+      "opencode (failed): the catalog was unavailable; this does not show that the provider has no models, so do not repeat the lookup unchanged.",
+    )
+    expect(failing.calls.modelList).toHaveLength(1)
+    const empty = await (await loadV2Tool({ backend: "opencode", imageModels: [] })).models({ all: true })
+    expect(empty.output.providers[0]).toMatchObject({ source: "live", status: "listed", models: [] })
+    expect(empty.output.next).toContain(
+      "opencode (live): the live list was empty; enable an image model or check the account's model access.",
+    )
+    for (const { output } of [failed, empty]) {
+      expect(output.next).toStartWith("No provider returned a model ID.")
+      expect(output.next).not.toContain("exact model")
+    }
+    expect(JSON.stringify(failed)).not.toContain("PRIVATE")
+  })
+
+  test("all skips stale key metadata and never falls back from an unusable environment override", async () => {
+    const network = stubFetch()
+    const { models, calls } = await loadV2Tool({
+      backend: "openai-api",
+      integrations: {
+        "openai-images": {
+          connection: { type: "credential", method: "key", status: { status: "needs_auth" } },
+          credential: { type: "key", key: "sk-saved" },
+        },
+      },
+    })
+    expect((await models({ all: true })).output.providers[0]).toMatchObject({ source: "skipped", status: "needs_auth" })
+    expect(calls.assert).toEqual([])
+    process.env.OC_MULTI_IMAGEGEN_OPENAI_API_KEY = ""
+    expect((await models({ all: true })).output.providers[0]).toMatchObject({ source: "failed", status: "environment" })
+    expect(calls.resolve).toEqual([{ type: "env", name: "OC_MULTI_IMAGEGEN_OPENAI_API_KEY" }])
+    expect(calls.active).toEqual(["openai-images"])
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  test.each(["openai-api", "opencode"] as const)(
+    "all propagates %s denial before a live read even when pinned",
+    async (backend) => {
+      const network = stubFetch()
+      const { models, calls, denyPermission, run, toolNamed } = await loadV2Tool({ backend })
+      const denied = new Error("Denied")
+      denyPermission(denied)
+      const invalid = { all: true, provider: backend }
+      expect(toolNamed("imagegen_models").input.safeParse(invalid).success).toBe(false)
+      await expect(run(invalid, undefined, undefined, "imagegen_models")).rejects.toThrow("all")
+      await expect(models({ all: true })).rejects.toBe(denied)
+      expect(calls.assert).toHaveLength(1)
+      expect([...calls.resolve, ...calls.modelList]).toEqual([])
+      expect(network).not.toHaveBeenCalled()
+    },
+  )
+
+  test("all propagates cancellation during permission before resolving or reading the next provider", async () => {
+    const network = stubFetch()
+    const controller = new AbortController()
+    const reason = new Error("Stopped")
+    const { models, calls } = await loadV2Tool({ onPermission: () => controller.abort(reason) })
+    await expect(models({ all: true }, controller.signal)).rejects.toBe(reason)
+    expect(calls.assert).toHaveLength(1)
+    expect([...calls.resolve, ...calls.modelList]).toEqual([])
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  test("all propagates cancellation during the OpenAI read before asking for the next provider", async () => {
+    const controller = new AbortController()
+    const reason = new Error("Stopped")
+    const network = mock(async (_url: string, init: RequestInit) => {
+      controller.abort(reason)
+      throw init.signal?.reason
+    })
+    globalThis.fetch = network as unknown as typeof fetch
+    const { models, calls } = await loadV2Tool()
+    await expect(models({ all: true }, controller.signal)).rejects.toBe(reason)
+    expect(calls.assert.map(({ resources }) => resources)).toEqual([["openai-api"]])
+    expect(network).toHaveBeenCalledTimes(1)
+    expect([...calls.modelList, ...calls.generateImage, ...calls.sessionGet]).toEqual([])
+  })
+
+  test("all propagates cancellation when the host catalog answers after the abort", async () => {
+    const network = stubFetch()
+    const controller = new AbortController()
+    const reason = new Error("Stopped")
+    const { models, calls } = await loadV2Tool({
+      backend: "opencode",
+      modelListIgnoresSignal: true,
+      imageModels: async () => {
+        controller.abort(reason)
+        return []
+      },
+    })
+    await expect(models({ all: true }, controller.signal)).rejects.toBe(reason)
+    expect(calls.assert.map(({ action }) => action)).toEqual(["imagegen_models"])
+    expect(calls.modelList).toHaveLength(1)
+    expect([...calls.generateImage, ...calls.sessionGet]).toEqual([])
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  test("all reports unknown metadata without a live read or the host's error", async () => {
+    const network = stubFetch()
+    const { models, calls } = await loadV2Tool({ backend: "openai-api", activeError: new Error("PRIVATE") })
+    const { output, text } = await models({ all: true })
+    expect(output.providers[0]).toMatchObject({ status: "unknown", source: "skipped", models: [] })
+    expect(output.next).toBe(
+      "No provider returned a model ID. Check each provider's source and status: openai-api (skipped): no live lookup ran; check the connection status and whether the host image APIs are available.",
+    )
+    expect([...calls.assert, ...calls.resolve]).toEqual([])
+    expect(network).not.toHaveBeenCalled()
+    expect(`${text}${JSON.stringify(output)}`).not.toContain("PRIVATE")
+  })
+
+  test("qualified local answers give provider instructions without accessing the host", async () => {
+    const { calls, run, models, toolNamed } = await loadV2Tool()
+    const codex = await models({ provider: "codex" })
+    for (const cue of ["gpt-image-2", "auto", "prompt", "5 reference", "unverified", "no authoritative"]) {
+      expect(codex.text).toContain(cue)
+    }
+    const info = codex.output.providers[0]
+    expect(info.defaultModel).toBe("gpt-image-2")
+    expect(info.details?.map((d) => d.tool)).toEqual(["imagegen", "imageedit"])
+    for (const detail of info.details ?? []) {
+      expect(detail.required).toContain("size")
+      expect(detail.properties.size).toMatchObject({ enum: expect.arrayContaining(["1536x1024"]) })
+      expect(toolNamed(detail.tool).input.safeParse(detail.example).success).toBe(true)
+    }
+    const nano = await run({ provider: "nano-gpt", model: "nano-banana-pro" }, undefined, undefined, "imagegen_models")
+    expect(nano.content).toContain("nano-banana-pro")
+    const text = String(nano.content)
+    const schema = JSON.parse(text.slice(text.indexOf("{")))
+    expect(schema.required).toContain("provider")
+    expect(schema.properties.provider).toEqual({ const: "nano-gpt" })
+    const pair = await run({ provider: "nano-gpt", model: "wan2.7-image-pro" }, undefined, undefined, "imagegen_models")
+    const details = String(pair.content)
+    const schemas = JSON.parse(details.slice(details.indexOf("{")))
+    for (const tool of ["imagegen", "imageedit"]) expect(schemas[tool].required).toContain("provider")
+    expect([...calls.assert, ...calls.resolve, ...calls.active, ...calls.modelList, ...calls.sessionGet]).toEqual([])
+  })
+
+  test("the metadata overview stays provisional for token-sharing OAuth and cannot authorize a call", async () => {
+    const network = stubFetch()
+    const { run, calls } = await loadV2Tool({
+      directory: dir,
+      credential: { ...CHATGPT_BROWSER_CREDENTIAL, methodID: "chatgpt-token-sharing" },
+    })
+    expect((await run({}, undefined, undefined, "imagegen_models")).content).toContain("codex: provisional")
+    expect(calls.resolve).toEqual([])
+    await expect(run(args)).rejects.toThrow("token-sharing")
+    expect(calls.resolve).toHaveLength(1)
+    expect(network).not.toHaveBeenCalled()
+  })
 })
 
 describe("OpenCode 2 skill registration", () => {
@@ -357,7 +712,7 @@ describe("OpenCode 2 execution", () => {
     const data = [SVG_BUFFER, PNG_BUFFER].map((bytes) => ({ b64_json: bytes.toString("base64") }))
     globalThis.fetch = mock(async () => Response.json({ data })) as unknown as typeof fetch
     const { run } = await loadV2Tool({ directory: dir, backend: "openai-api" })
-    const result = await run({ ...args, preview: true, out: "cat.v1" })
+    const result = await run({ ...base, preview: true, out: "cat.v1" })
     expect(result.output.message).toContain("cat.v1-1.png")
     expect(result.output.message).toContain("SVG cannot be attached inline")
     expect(result.content).toBe(result.output.message)
@@ -420,9 +775,12 @@ describe("OpenCode 2 execution", () => {
     async (_backend, name, flavour, operation) => {
       stubFetch()
       await Bun.write(path.join(dir, "ref.png"), PNG_BUFFER)
-      const { calls, run } = await loadV2Tool({ directory: dir, backend: flavour.backend })
+      const { calls, run, toolNamed } = await loadV2Tool({ directory: dir })
 
-      await run(operation.args, undefined, undefined, name)
+      const input = { ...operation.args, provider: flavour.backend }
+      const validated = await toolNamed(name).input["~standard"].validate(input)
+      expect(validated).toEqual({ value: input })
+      await run(input, undefined, undefined, name)
 
       expect(calls.assert).toEqual([
         {
@@ -443,11 +801,13 @@ describe("OpenCode 2 execution", () => {
     async (_backend, name, flavour, operation) => {
       for (const { key } of FLAVOURS) if (key) process.env[key.variable] = ENVIRONMENT_KEY
       const fetchMock = stubFetch()
-      const { calls, denyPermission, run, skills } = await loadV2Tool({ directory: dir, backend: flavour.backend })
+      const { calls, denyPermission, run, skills } = await loadV2Tool({ directory: dir })
       const denial = new Error("denied by the host")
       denyPermission(denial)
 
-      await expect(run(operation.args, undefined, undefined, name)).rejects.toBe(denial)
+      await expect(run({ ...operation.args, provider: flavour.backend }, undefined, undefined, name)).rejects.toBe(
+        denial,
+      )
 
       expect(calls.assert.map((request) => request.action)).toEqual([name])
       expect(skills.has("oc-multi-imagegen")).toBe(true)
@@ -478,11 +838,12 @@ describe("OpenCode 2 execution", () => {
   test("the imagegen_models lookup asks for its permission with the call identity, uses the image key and reads no session", async () => {
     const fetchMock = mock(async () => new Response(JSON.stringify({ object: "list", data: [] })))
     globalThis.fetch = fetchMock as unknown as typeof fetch
-    const { calls, run } = await loadV2Tool({ directory: dir, backend: "openai-api" })
+    const { calls, run } = await loadV2Tool({ directory: dir })
 
-    const result = await run({ query: "image" }, undefined, undefined, "imagegen_models")
+    const result = await run({ provider: "openai-api", query: "image" }, undefined, undefined, "imagegen_models")
 
-    expect(result).toEqual({ content: expect.stringContaining('that contain "image": 0 of 0 model IDs') } as never)
+    expect(result.content).toContain('that contain "image": 0 of 0 model IDs')
+    expect(result.output).toMatchObject({ providers: [{ provider: "openai-api", source: "live", models: [] }] })
     expect(calls.assert).toEqual([
       {
         sessionID: "ses_test",

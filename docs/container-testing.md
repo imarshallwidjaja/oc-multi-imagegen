@@ -20,19 +20,19 @@ export OC_SANDBOX
 
 Expect version `2.6.6`. `init` creates a private directory under `TMPDIR` (default `/tmp`), outside the repository and its worktrees. Use the exact path it prints. `pack` builds a staged copy, runs `npm pack` and installs runtime dependencies in the extracted package. It leaves the checkout's `dist/` alone. Keep `identity.txt` for the commit, count of uncommitted paths and SHA-256 hashes of the build and tarball.
 
-Choose one `prepare v2 <mode> <backend>` combination for each attempt. For the OpenAI Images API, replace `codex` above with `openai-api`. The helper sets `OC_MULTI_IMAGEGEN_BACKEND=openai-api` inside those containers. It leaves the variable unset for Codex.
+Choose one `prepare v2 <mode> <provider>` combination for each attempt. For the OpenAI Images API, replace `codex` above with `openai-api`. The helper pins `OC_MULTI_IMAGEGEN_BACKEND` to the selected provider inside each container. Omitting the provider in `prepare` pins `codex`.
 
 | Mode | Expected tool access |
 | --- | --- |
-| `allow` (default) | Code Mode through `execute`, the `oc-multi-imagegen` skill, the backend's tools and reads of saved image formats |
+| `allow` (default) | Code Mode through `execute`, the `oc-multi-imagegen` skill, the provider's tools and reads of saved image formats |
 | `tool-only` | Direct image tools, with `execute`, the skill and file reads denied |
 | `ask` | Direct image tools that request permission; use for the refusal check below |
 
-Keep the default-deny rule. It prevents shell access and limits the agent's ability to read private files. The helper runs containers as your user and mounts private HOME and XDG directories under `$OC_SANDBOX/v2`, a work directory at `/work` and the packed plugin at `/pluginpkg`. Containers inherit no variables from your shell. They receive only the HOME and XDG paths, `OC_MULTI_IMAGEGEN_BACKEND` for `openai-api`, and a fixed server password for the load-check probes.
+Keep the default-deny rule. It prevents shell access and limits the agent's ability to read private files. The helper runs containers as your user and mounts private HOME and XDG directories under `$OC_SANDBOX/v2`, a work directory at `/work` and the packed plugin at `/pluginpkg`. Containers inherit no variables from your shell. They receive only the HOME and XDG paths, `OC_MULTI_IMAGEGEN_BACKEND` set to `codex` or `openai-api`, and a fixed server password for the load-check probes.
 
 ## Load checks
 
-Run these before signing in. Match the backend argument to `prepare`:
+Run these before signing in. Match the provider argument to `prepare`:
 
 ```bash
 "$S" skills v2
@@ -61,7 +61,7 @@ Use a private terminal. Do not record or redirect the login session, copy or mou
 "$S" login v2 openai
 ```
 
-Follow the Codex device code (legacy) instructions in the terminal. Complete authorization yourself in a browser. Use this sign-in for the chat model on both backends and for Codex image calls.
+Follow the Codex device code (legacy) instructions in the terminal. Complete authorization yourself in a browser. Use this sign-in for the chat model on both providers and for Codex image calls.
 
 Only for `openai-api`, also run:
 
@@ -119,7 +119,7 @@ jq -c 'select(.type == "tool_use") | .part |
 
 In `allow`, check for `skill` with ID `oc-multi-imagegen` before the first image call. Look inside `execute` for calls through `tools.image`, including `imagegen` and `imageedit`. Check each nested status and the script error flag because a completed `execute` can contain a failed call. In `tool-only`, expect direct `image_imagegen` and `image_imageedit` calls without a skill call. The direct lookup tool is `image_imagegen_models`.
 
-Compare the requested sizes, reference paths and saved files in `v2/work`. Open each result and check the visual change, transparency or animation. Record the model, backend, mode, case, failing step and any provider restriction. A model that skips a tool leaves that path unverified.
+Compare the requested sizes, reference paths and saved files in `v2/work`. Open each result and check the visual change, transparency or animation. Record the model, provider, mode, case, failing step and any provider restriction. A model that skips a tool leaves that path unverified.
 
 ## Cleanup
 

@@ -135,6 +135,7 @@ const CONTAINER_ENV = [
   "XDG_STATE_HOME=/xdg/state",
   "XDG_CACHE_HOME=/xdg/cache",
 ]
+const CODEX_ENV = [...CONTAINER_ENV, "OC_MULTI_IMAGEGEN_BACKEND=codex"]
 
 // The `-e NAME=value` arguments of a logged `docker run`. A bare `-e NAME`, `--env` or `--env-file` would hand the
 // caller's own value to the container without the value appearing in the call, so the call may hold no other form.
@@ -389,8 +390,8 @@ describe("test subprocesses", () => {
       expect(probedOutput).toContain("plugin: active")
       expect(c.calls().join("\n")).not.toMatch(/SENTINEL|launch-shell-backend/)
       const [skills, login] = c.calls().filter((line) => line.startsWith("run "))
-      expect(containerEnv(skills)).toEqual([...CONTAINER_ENV, "OPENCODE_SERVER_PASSWORD=probe"])
-      expect(containerEnv(login)).toEqual(CONTAINER_ENV)
+      expect(containerEnv(skills)).toEqual([...CODEX_ENV, "OPENCODE_SERVER_PASSWORD=probe"])
+      expect(containerEnv(login)).toEqual(CODEX_ENV)
       expect(readdirSync(elsewhere)).toEqual([])
     } finally {
       for (const [name, value] of saved) {
@@ -437,7 +438,7 @@ describe("opencode-container.sh container lifecycle", () => {
       `${sandbox}/pkg/package:/pluginpkg:ro`,
     ])
     expect(containerEnv(login)).toEqual(
-      integration === "openai-images" ? [...CONTAINER_ENV, "OC_MULTI_IMAGEGEN_BACKEND=openai-api"] : CONTAINER_ENV,
+      integration === "openai-images" ? [...CONTAINER_ENV, "OC_MULTI_IMAGEGEN_BACKEND=openai-api"] : CODEX_ENV,
     )
     expect(login).toEndWith(`auth login ${integration} --standalone --method ${method}`)
     expect(login + result.output).not.toMatch(/host-data|sk-CALLER|--env-file|OPENCODE_AUTH_CONTENT/)
@@ -820,7 +821,7 @@ describe("opencode-container.sh host configuration", () => {
     expect(readFileSync(path.join(sandbox, "v2/backend"), "utf-8").trim()).toBe("openai-api")
     expect(configOf(sandbox, "v2").plugins).toEqual(["/pluginpkg"])
     expect((await c.run(["prepare", "v2", "allow", "codex"], { OC_SANDBOX: sandbox })).code).toBe(0)
-    expect(existsSync(path.join(sandbox, "v2/backend"))).toBe(false)
+    expect(readFileSync(path.join(sandbox, "v2/backend"), "utf-8").trim()).toBe("codex")
     expect((await c.run(["prepare", "v2", "allow", "dall-e"], { OC_SANDBOX: sandbox })).code).toBe(2)
   })
 
@@ -850,7 +851,7 @@ describe("opencode-container.sh host configuration", () => {
     expect(runs).toHaveLength(6)
     const api = [...CONTAINER_ENV, "OC_MULTI_IMAGEGEN_BACKEND=openai-api"]
     const probeEnv = [...api, "OPENCODE_SERVER_PASSWORD=probe"]
-    expect(runs.map(containerEnv)).toEqual([probeEnv, api, api, CONTAINER_ENV, probeEnv, probeEnv])
+    expect(runs.map(containerEnv)).toEqual([probeEnv, api, api, CODEX_ENV, probeEnv, probeEnv])
     for (const run of runs) expect(run).not.toMatch(/caller-backend|sk-CALLER/)
   })
 

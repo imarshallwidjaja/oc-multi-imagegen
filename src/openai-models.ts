@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { Model, ModelAnswer } from "./models"
 import { IMAGEEDIT_TOOL, IMAGEGEN_TOOL } from "./schema"
 
 // The model list of the OpenAI API. It reports only each model's id, created, object, owned_by and shutdown_date: no
@@ -102,10 +103,9 @@ function describeModel(model: ListedModel, defaultModel: string): string {
 }
 
 function listLines(models: readonly ListedModel[], defaultModel: string): string[] {
-  const sorted = [...models].sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || a.id.localeCompare(b.id))
-  const lines = sorted.slice(0, MAX_LISTED).map((model) => describeModel(model, defaultModel))
-  if (sorted.length > MAX_LISTED) {
-    lines.push(`- ... and ${sorted.length - MAX_LISTED} more not shown; narrow the list with query.`)
+  const lines = models.slice(0, MAX_LISTED).map((model) => describeModel(model, defaultModel))
+  if (models.length > MAX_LISTED) {
+    lines.push(`- ... and ${models.length - MAX_LISTED} more not shown; narrow the list with query.`)
   }
   return lines
 }
@@ -120,39 +120,54 @@ export async function lookUpOpenAiModels(
   args: OpenAiModelsArgs,
   signal: AbortSignal,
   defaultModel: string,
-): Promise<string> {
-  const models = await fetchModels(key, signal)
+): Promise<ModelAnswer> {
+  const listed = await fetchModels(key, signal)
+  const models = [...new Map(listed.map((m) => [m.id, m])).values()].sort(
+    (a, b) => (b.created ?? 0) - (a.created ?? 0) || a.id.localeCompare(b.id),
+  )
   const total = `${models.length} model ID${models.length === 1 ? "" : "s"}`
   const images = models.filter((model) => IMAGE_FAMILY.test(model.id))
+  const answer = (matches: ListedModel[], lines: string[]): ModelAnswer => ({
+    defaultModel,
+    guidance: `${NOT_CAPABILITIES} ${PASSTHROUGH} Only gpt-image-* and chatgpt-image-* IDs show tool operations.`,
+    models: matches.map((m): Model => ({ ...m, operations: IMAGE_FAMILY.test(m.id) ? ["generate", "edit"] : [] })),
+    content: lines.join("\n"),
+  })
   if (args.model) {
     const found = models.find((model) => model.id === args.model)
     if (found) {
-      return [
-        `${found.id} is listed by GET /v1/models for this key.`,
-        describeModel(found, defaultModel),
-        NOT_CAPABILITIES,
-        PASSTHROUGH,
-      ].join("\n")
+      return answer(
+        [found],
+        [
+          `${found.id} is listed by GET /v1/models for this key.`,
+          describeModel(found, defaultModel),
+          NOT_CAPABILITIES,
+          PASSTHROUGH,
+        ],
+      )
     }
-    return [
-      `${args.model} is not listed by GET /v1/models for this key (${total} listed).`,
-      PASSTHROUGH,
-      images.length > 0 ? "Image models listed:" : "No gpt-image-* or chatgpt-image-* IDs are listed.",
-      ...listLines(images, defaultModel),
-    ].join("\n")
+    return answer(
+      [],
+      [
+        `${args.model} is not listed by GET /v1/models for this key (${total} listed).`,
+        PASSTHROUGH,
+        images.length > 0 ? "Image models listed:" : "No gpt-image-* or chatgpt-image-* IDs are listed.",
+        ...listLines(images, defaultModel),
+      ],
+    )
   }
   if (args.query) {
     const terms = args.query.toLowerCase().split(/\s+/).filter(Boolean)
     const matches = models.filter((model) => terms.every((term) => model.id.toLowerCase().includes(term)))
-    return [
+    return answer(matches, [
       `Model IDs listed by GET /v1/models for this key that contain ${terms.map((term) => JSON.stringify(term)).join(" and ")}: ${matches.length} of ${total}. The search covers every listed ID, image models or not.`,
       ...(matches.length > 0 ? listLines(matches, defaultModel) : ["- none"]),
       NOT_CAPABILITIES,
       PASSTHROUGH,
-    ].join("\n")
+    ])
   }
   const defaultListed = images.some((model) => model.id === defaultModel)
-  return [
+  return answer(images, [
     `OpenAI image models listed by GET /v1/models for this key (gpt-image-* and chatgpt-image-* IDs): ${images.length} of ${total}.`,
     ...(images.length > 0 ? listLines(images, defaultModel) : ["- none"]),
     ...(defaultListed
@@ -162,5 +177,5 @@ export async function lookUpOpenAiModels(
         ]),
     `This list comes from the API on this call and is the key's current view. ${NOT_CAPABILITIES}`,
     `${PASSTHROUGH} Use query to search every listed ID, for example for an svg_model author, or model to check one ID.`,
-  ].join("\n")
+  ])
 }

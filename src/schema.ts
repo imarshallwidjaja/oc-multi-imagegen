@@ -5,12 +5,11 @@ import { listFormatNames, type OutputFormat } from "./image-format"
 // existing images with IMAGEEDIT_TOOL; argument errors point from one to the other.
 export const IMAGEGEN_TOOL = "imagegen"
 export const IMAGEEDIT_TOOL = "imageedit"
-// The model information tool of a backend that offers one: a local table on NanoGPT, a live provider list on the
-// OpenAI Images API.
+// Provider discovery, local information and live catalogs.
 export const MODELS_TOOL = "imagegen_models"
 
 export type Operation = "generate" | "edit"
-export const TOOL_OF: Record<Operation, string> = { generate: IMAGEGEN_TOOL, edit: IMAGEEDIT_TOOL }
+export const TOOL_OF = { generate: IMAGEGEN_TOOL, edit: IMAGEEDIT_TOOL } as const
 
 export const PROMPT_DESCRIPTION: Record<Operation, string> = {
   generate: "Description of the image to generate. Put every visible string in quotes.",

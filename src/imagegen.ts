@@ -2,6 +2,7 @@ import type { z } from "zod"
 import { acceptCredential, type CredentialFor, type CredentialSpec } from "./credential"
 import type { OutputFormat } from "./image-format"
 import { type MaskEntry, readReferenceImages } from "./input-image"
+import type { ModelAnswer } from "./models"
 import { saveGeneratedImages } from "./output-image"
 import type { ProviderImages } from "./provider-images"
 import { IMAGEEDIT_TOOL, IMAGEGEN_TOOL, parseArgs, TOOL_OF } from "./schema"
@@ -171,7 +172,7 @@ export type LookupToolSpec<S extends ToolSchema, C extends CredentialSpec> = {
   description: string
   schema: S
   credential: C
-  lookup: (credential: CredentialFor<C>, args: z.output<S>, signal: AbortSignal) => Promise<string>
+  lookup: (credential: CredentialFor<C>, args: z.output<S>, signal: AbortSignal) => Promise<ModelAnswer>
 }
 
 // Parse and validate before the host is consulted, and authorize before the credential or the provider is touched.
@@ -185,15 +186,23 @@ export function defineLookupTool<S extends ToolSchema, C extends CredentialSpec>
     name: spec.name,
     description: spec.description,
     schema: spec.schema,
-    async run(rawArgs, host) {
+    async run(rawArgs, host, aggregate) {
       const args = parseArgs(spec.schema, rawArgs)
       host.signal.throwIfAborted()
       await host.authorize(spec.name, { ...args })
-      const credential = acceptCredential(spec.credential, await host.resolveCredential())
       host.signal.throwIfAborted()
-      const answer = await spec.lookup(credential, args, host.signal)
-      host.signal.throwIfAborted()
-      return answer
+      try {
+        const credential = acceptCredential(spec.credential, await host.resolveCredential())
+        host.signal.throwIfAborted()
+        const answer = await spec.lookup(credential, args, host.signal)
+        host.signal.throwIfAborted()
+        return answer
+      } catch (error) {
+        host.signal.throwIfAborted()
+        if (!aggregate) throw error
+        // A cross-provider result must not include a credential error or a provider's response body.
+        return undefined
+      }
     },
   }
 }
@@ -202,7 +211,7 @@ export type InfoToolSpec<S extends ToolSchema> = {
   name: string
   description: string
   schema: S
-  answer: (args: z.output<S>) => string
+  answer: (args: z.output<S>) => ModelAnswer
 }
 
 // An information tool parses its arguments and answers from data in this package.

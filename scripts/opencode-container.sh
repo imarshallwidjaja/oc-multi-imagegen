@@ -133,11 +133,10 @@ base_args() {
     --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 3g
     -e HOME=/home/oc -e XDG_CONFIG_HOME=/xdg/config -e XDG_DATA_HOME=/xdg/data
     -e XDG_STATE_HOME=/xdg/state -e XDG_CACHE_HOME=/xdg/cache)
-  if [ -f "$sandbox/v2/backend" ]; then
-    backend_id=$(<"$sandbox/v2/backend")
-    case $backend_id in *[!A-Za-z0-9_-]*) die "$sandbox/v2/backend holds an unusable backend id" ;; esac
-    ARGS+=(-e "OC_MULTI_IMAGEGEN_BACKEND=$backend_id")
-  fi
+  [ -f "$sandbox/v2/backend" ] || die "Run 'prepare v2' to select the sandbox backend"
+  backend_id=$(<"$sandbox/v2/backend")
+  case $backend_id in '' | *[!A-Za-z0-9_-]*) die "$sandbox/v2/backend holds an unusable backend id" ;; esac
+  ARGS+=(-e "OC_MULTI_IMAGEGEN_BACKEND=$backend_id")
   ARGS+=(-v "$sandbox/v2/home:/home/oc" -v "$sandbox/v2/config:/xdg/config" -v "$sandbox/v2/data:/xdg/data"
     -v "$sandbox/v2/state:/xdg/state" -v "$sandbox/v2/cache:/xdg/cache" -v "$sandbox/v2/work:/work"
     -v "$sandbox/pkg/package:$mount" -w /work)
@@ -224,7 +223,7 @@ case $cmd in
     case $perm in allow | tool-only | ask) ;; *) die "Permission must be allow, tool-only or ask" ;; esac
     case $backend in codex | openai-api) ;; *) die "Backend must be codex or openai-api" ;; esac
     mkdir -p "$sandbox/v2"/{home,config/opencode,data/opencode,state,cache,work}
-    if [ "$backend" = codex ]; then rm -f "$sandbox/v2/backend"; else echo "$backend" >"$sandbox/v2/backend"; fi
+    echo "$backend" >"$sandbox/v2/backend"
     tool_effect=$perm
     [ "$perm" != tool-only ] || tool_effect=allow
     extra=''

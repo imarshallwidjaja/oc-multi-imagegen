@@ -3,7 +3,9 @@ import type { Plugin } from "@opencode/plugin"
 import { selectBackends } from "./backend"
 import type { CredentialSpec, ImageCredential } from "./credential"
 import { invokeTool } from "./invocation"
-import { resultSchema } from "./schema"
+import { type ConnectionStatus, modelsResultSchema } from "./models"
+import { IMAGEEDIT_TOOL, IMAGEGEN_TOOL, MODELS_TOOL, resultSchema } from "./schema"
+import { sharedTool } from "./shared"
 import { loadPackagedSkill, SKILL_NAME } from "./skill"
 import type { Backend, ProviderAccess } from "./types"
 
@@ -15,6 +17,10 @@ const SIGN_IN_HINT = "Sign in to the OpenAI integration with the Codex browser o
 type Integration = Plugin.Context["integration"]
 // The credentials the integration store holds; a host credential is the host itself.
 type StoredSpec = Exclude<CredentialSpec, { type: "host" }>
+const wrongCredential = (spec: StoredSpec) =>
+  spec.type === "oauth"
+    ? `The active OpenAI connection is not a ChatGPT sign-in; an API key is not sufficient. ${SIGN_IN_HINT}`
+    : `The active ${spec.label} connection is not an API key. Add an API key to the ${spec.provider} integration.`
 
 // The credential is resolved on every call so a refreshed or switched account takes effect without reloading the
 // plugin. Resolution failures propagate unchanged, and no other credential source is consulted.
@@ -28,6 +34,7 @@ async function resolveActiveCredential(integration: Integration, spec: StoredSpe
   if (!connection) {
     throw new Error(`No ${name} connection is active. ${hint}`)
   }
+  if (connection.type !== "credential" || connection.method !== spec.type) throw new Error(wrongCredential(spec))
   const credential = await integration.connection.resolve(connection)
   if (!credential) {
     throw new Error(`The active ${name} connection has no usable credential. ${hint}`)
@@ -37,11 +44,7 @@ async function resolveActiveCredential(integration: Integration, spec: StoredSpe
 
 async function resolveChatGptAuth(integration: Integration, spec: StoredSpec): Promise<ImageCredential> {
   const credential = await resolveActiveCredential(integration, spec)
-  if (credential.type !== "oauth") {
-    throw new Error(
-      `The active OpenAI connection is not a ChatGPT sign-in; an API key is not sufficient. ${SIGN_IN_HINT}`,
-    )
-  }
+  if (credential.type !== "oauth") throw new Error(wrongCredential(spec))
   if (credential.methodID === TOKEN_SHARING_METHOD_ID) {
     throw new Error(`ChatGPT token-sharing sign-in cannot call the Codex image backend. ${SIGN_IN_HINT}`)
   }
@@ -76,11 +79,7 @@ async function resolveApiKey(
       )
     }
   }
-  if (credential.type !== "key") {
-    throw new Error(
-      `The active ${spec.label} connection is not an API key. Add an API key to the ${spec.provider} integration.`,
-    )
-  }
+  if (credential.type !== "key") throw new Error(wrongCredential(spec))
   return { type: "key", key: credential.key }
 }
 
@@ -90,30 +89,39 @@ type ToolCallContext = Parameters<Parameters<ToolEditor["add"]>[0]["execute"]>[1
 
 const NAMESPACE = "image"
 
-// The Code Mode namespace of a backend's tools: "image" when it is the only backend, otherwise "image.<backend>" with
-// the id as a path segment ("openai-api" becomes tools.image.openai_api).
-const namespaceOf = (backend: Backend, backends: readonly Backend[]) =>
-  backends.length === 1 ? NAMESPACE : `${NAMESPACE}.${backend.id.replaceAll("-", "_")}`
-
 function describeNamespace(backends: readonly Backend[]): string {
   const via =
     backends.length === 1
       ? `via ${backends[0].summary}`
-      : `with one namespace per backend: ${backends.map((backend) => `${namespaceOf(backend, backends)} (${backend.summary})`).join("; ")}`
+      : `with an explicit provider: ${backends.map((backend) => `${backend.id}: ${backend.summary}`).join("; ")}. Check connections with ${MODELS_TOOL}({})`
   return [
     `Generate and edit images ${via}.`,
+    `Use ${MODELS_TOOL}({all:true}) for the model index with permission, then look up one provider and model for tool inputs and examples.`,
     "Each call requests one image, saves every valid result locally (extra files get -1, -2; collisions get a -vN suffix), and reports each path, format, dimensions and alpha. Run independent calls in parallel.",
     `Load the ${SKILL_NAME} skill first if available and permitted.`,
   ].join(" ")
 }
 
-// A backend with a host credential generates through the host's image generation and model catalog.
+const hasHostImageApi = (ctx: Plugin.Context) =>
+  typeof ctx.experimental?.generate?.image === "function" && typeof ctx.model?.list === "function"
+
 function assertHostImageApi(ctx: Plugin.Context, id: string): void {
-  if (typeof ctx.experimental?.generate?.image !== "function" || typeof ctx.model?.list !== "function") {
+  if (!hasHostImageApi(ctx)) {
     throw new Error(
       `The "${id}" backend requires an OpenCode 2 host with ctx.experimental.generate.image and ctx.model.list.`,
     )
   }
+}
+
+// ConnectionInfo has a method kind but no OAuth method ID. Only a permitted image call can verify Codex.
+async function connectionStatus(ctx: Plugin.Context, spec: CredentialSpec): Promise<ConnectionStatus> {
+  if (spec.type === "host") return hasHostImageApi(ctx) ? "unchecked" : "unavailable"
+  if (spec.type === "key" && Object.hasOwn(process.env, spec.environmentVariable)) return "environment"
+  const connection = await ctx.integration.connection.active(spec.provider)
+  if (!connection) return "missing"
+  if (connection.status?.status === "needs_auth") return "needs_auth"
+  if (connection.type !== "credential" || connection.method !== spec.type) return "incompatible"
+  return spec.type === "oauth" ? "provisional" : "saved"
 }
 
 function providerAccess(ctx: Plugin.Context, backend: Backend, context: ToolCallContext): ProviderAccess {
@@ -144,6 +152,7 @@ function providerAccess(ctx: Plugin.Context, backend: Backend, context: ToolCall
         case "key":
           return resolveApiKey(ctx.integration, spec)
         case "host":
+          assertHostImageApi(ctx, backend.id)
           return {
             type: "host",
             authorizeModel: (model) => assert("generate_image", model, { model }),
@@ -156,9 +165,9 @@ function providerAccess(ctx: Plugin.Context, backend: Backend, context: ToolCall
 }
 
 export const setup: Plugin.Plugin["setup"] = async (ctx) => {
-  const backends = selectBackends(ctx.options)
+  const { backends, explicit } = selectBackends(ctx.options)
   const hostBackend = backends.find((backend) => backend.credential.type === "host")
-  if (hostBackend) assertHostImageApi(ctx, hostBackend.id)
+  if (explicit && hostBackend) assertHostImageApi(ctx, hostBackend.id)
   const skill = await loadPackagedSkill()
   // The host replays this callback on every skill reload, so it must not add a second copy, and an existing
   // skill with the same id is left alone.
@@ -188,46 +197,45 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
   }
   await ctx.tool.transform((editor) => {
     editor.namespace({ name: NAMESPACE, description: describeNamespace(backends) })
-    for (const backend of backends) {
-      const namespace = namespaceOf(backend, backends)
-      if (backends.length > 1) editor.namespace({ name: namespace, description: backend.summary })
-      for (const tool of backend.tools) {
-        editor.add({
-          name: tool.name,
-          description: tool.description,
-          input: tool.schema,
-          ...(tool.kind === "image" ? { output: resultSchema } : {}),
-          options: { namespace, permission: tool.name, codemode: true },
-          async execute(input, context) {
-            const result = await invokeTool(tool, input, {
-              providerAccess: () => providerAccess(ctx, backend, context),
-              // A session can run in a different directory than the one that loaded the plugin.
-              resolveDirectory: async () =>
-                (await ctx.session.get({ sessionID: context.sessionID }, { signal: context.signal })).location
-                  .directory,
-            })
-            if (typeof result === "string") return { content: result }
-            const { outputs, message } = result
-            const metadata = outputs[0]
-            const output = { ...metadata, message, ...(outputs.length > 1 ? { outputs } : {}) }
-            if (!result.preview) return { output, content: message, metadata }
-            const { mime, bytes } = result.preview
-            return {
-              output,
-              content: [
-                { type: "text" as const, text: message },
-                {
-                  type: "file" as const,
-                  uri: `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`,
-                  mime,
-                  name: path.basename(metadata.out),
-                },
-              ],
-              metadata,
-            }
-          },
-        })
-      }
+    for (const name of [IMAGEGEN_TOOL, IMAGEEDIT_TOOL, MODELS_TOOL]) {
+      const { description, input, select, routes } = sharedTool(name, backends)
+      editor.add({
+        name,
+        description,
+        input,
+        output: name === MODELS_TOOL ? modelsResultSchema : resultSchema,
+        options: { namespace: NAMESPACE, permission: name, codemode: true },
+        async execute(raw, context) {
+          const { route, args } = select(raw)
+          const result = await invokeTool(routes, route, args, {
+            signal: context.signal,
+            connectionStatus: (backend) => connectionStatus(ctx, backend.credential),
+            providerAccess: (backend) => providerAccess(ctx, backend, context),
+            // A session can run in a different directory than the one that loaded the plugin.
+            resolveDirectory: async () =>
+              (await ctx.session.get({ sessionID: context.sessionID }, { signal: context.signal })).location.directory,
+          })
+          if ("content" in result) return result
+          const { outputs, message } = result
+          const metadata = outputs[0]
+          const output = { ...metadata, message, ...(outputs.length > 1 ? { outputs } : {}) }
+          if (!result.preview) return { output, content: message, metadata }
+          const { mime, bytes } = result.preview
+          return {
+            output,
+            content: [
+              { type: "text" as const, text: message },
+              {
+                type: "file" as const,
+                uri: `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`,
+                mime,
+                name: path.basename(metadata.out),
+              },
+            ],
+            metadata,
+          }
+        },
+      })
     }
   })
 }

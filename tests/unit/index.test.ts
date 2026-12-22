@@ -53,9 +53,11 @@ const mainPath = path.join(packageDir, manifest.main)
 const main = (await import(pathToFileURL(mainPath).href)).default
 const skills = []
 const tools = []
+const integrations = []
 await server.setup({
+  integration: { transform: callback => callback({ update: id => integrations.push(id), method: { update() {} } }) },
   skill: { transform: callback => callback({ get: () => undefined, add: skill => skills.push(skill) }) },
-  tool: { transform: callback => callback({ namespace() {}, add: tool => tools.push(tool.name) }) },
+  tool: { transform: callback => callback({ namespace() {}, add: tool => tools.push(tool.options.namespace + "_" + tool.name) }) },
 })
 const probe = path.join(path.dirname(mainPath), "sdk-probe.mjs")
 await writeFile(probe, ${JSON.stringify(SDK_PROBE)})
@@ -66,6 +68,7 @@ console.log(JSON.stringify({
   sameModule: root === server && root === main,
   entrypoints: Object.keys(root).sort(),
   tools,
+  integrations,
   skills: skills.map(({ id, path, content }) => ({ id, path, loaded: !!content.trim() })),
   sdks: sdks.map((url) => path.relative(packageDir, fileURLToPath(url))),
 }))
@@ -104,7 +107,8 @@ describe("published package", () => {
         id: "oc-multi-imagegen",
         sameModule: true,
         entrypoints: ["id", "setup"],
-        tools: ["imagegen", "imageedit"],
+        tools: ["image_imagegen", "image_imageedit", "image_imagegen_models"],
+        integrations: ["openai-images", "nano-gpt-images"],
         skills: [{ id: SKILL_NAME, path: path.join(packageDir, "skills", SKILL_NAME, "SKILL.md"), loaded: true }],
         sdks: [],
       })

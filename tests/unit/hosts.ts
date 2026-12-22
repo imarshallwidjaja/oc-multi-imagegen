@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { HostGenerateImageInput, HostGenerateImageResult, HostImageModel } from "../../src/credential"
 import plugin from "../../src/index"
+import type { modelsResultSchema } from "../../src/models"
 import { CONTROL_NAMES } from "../../src/nano-gpt-models"
 import type { resultSchema } from "../../src/schema"
 import type { ToolSchema } from "../../src/types"
@@ -275,13 +276,6 @@ export const FLAVOURS: Flavour[] = [
   },
 ]
 
-// Selects the backend the way a deployment does, through the environment of the process that loads the plugin.
-// Codex is the default, so it is the variable's absence.
-function selectBackendVariable(backend: Backend | "opencode" | undefined): void {
-  if (backend === undefined || backend === "codex") delete process.env.OC_MULTI_IMAGEGEN_BACKEND
-  else process.env.OC_MULTI_IMAGEGEN_BACKEND = backend
-}
-
 // The image API key as the environment variable carries it, distinct from every saved key.
 export const ENVIRONMENT_KEY = "sk-from-environment"
 
@@ -291,21 +285,21 @@ export type V2Content = string | Array<{ type: "text"; text: string } | FilePart
 
 const SESSION_ID = "ses_test"
 
+type ImageResult = {
+  output: ReturnType<typeof resultSchema.parse>
+  content: V2Content
+  metadata: { out: string; versioned: boolean }
+}
+type ModelResult = { output: ReturnType<typeof modelsResultSchema.parse>; content: string }
+
 // The tool definition OpenCode 2 receives from the adapter, as far as the tests inspect it.
 export type RegisteredTool = {
   name: string
   description: string
   options: Record<string, unknown>
   input: ToolSchema
-  output: typeof resultSchema
-  execute: (
-    input: unknown,
-    context: ReturnType<typeof v2ToolContext>,
-  ) => Promise<{
-    output: ReturnType<typeof resultSchema.parse>
-    content: V2Content
-    metadata: { out: string; versioned: boolean }
-  }>
+  output: typeof resultSchema | typeof modelsResultSchema
+  execute: (input: unknown, context: ReturnType<typeof v2ToolContext>) => Promise<ImageResult | ModelResult>
 }
 
 type SkillEditor = {
@@ -317,7 +311,7 @@ export type V2Options = {
   // Directory returned for any session; override per call with sessionDirectories.
   directory?: string
   sessionDirectories?: Record<string, string>
-  // The backend variable of the process; none selects Codex.
+  // The backend variable of the process, if pinned.
   backend?: Backend | "opencode"
   // Plugin options as the host passes them: backend or backends.
   pluginOptions?: unknown
@@ -552,29 +546,42 @@ export function v2Text(content: V2Content): string {
   return text.text
 }
 
-export function v2ToolContext(signal: AbortSignal, sessionID = SESSION_ID) {
+function v2ToolContext(signal: AbortSignal, sessionID = SESSION_ID) {
   return { sessionID, agent: "build", messageID: "msg_test", id: "call_test", signal, progress: async () => {} }
 }
 
 export async function loadV2Tool(options: V2Options = {}) {
-  if (options.backend) selectBackendVariable(options.backend)
+  if (options.backend) process.env.OC_MULTI_IMAGEGEN_BACKEND = options.backend
   const fake = createV2Context(options)
   await plugin.setup(fake.context)
-  // With several backends a name repeats, so the namespace tells them apart.
-  const toolNamed = (name: string, namespace?: string) => {
-    const found = fake.registered.find(
-      (candidate) => candidate.name === name && (namespace === undefined || candidate.options.namespace === namespace),
-    )
+  const toolNamed = (name: string) => {
+    const found = fake.registered.find((candidate) => candidate.name === name)
     if (!found) throw new Error(`${name} is not registered`)
     return found
+  }
+  function run(rawArgs: unknown, signal?: AbortSignal, sessionID?: string): Promise<ImageResult>
+  function run(
+    rawArgs: unknown,
+    signal: AbortSignal | undefined,
+    sessionID: string | undefined,
+    name: string,
+  ): Promise<ImageResult | ModelResult>
+  function run(rawArgs: unknown, signal = new AbortController().signal, sessionID?: string, name = "imagegen") {
+    return toolNamed(name).execute(rawArgs, v2ToolContext(signal, sessionID))
   }
   return {
     ...fake,
     // Every backend registers imagegen.
     tool: toolNamed("imagegen"),
     toolNamed,
-    run: (rawArgs: unknown, signal = new AbortController().signal, sessionID?: string, name = "imagegen") =>
-      toolNamed(name).execute(rawArgs, v2ToolContext(signal, sessionID)),
+    run,
+    async models(args: unknown, signal?: AbortSignal) {
+      const tool = toolNamed("imagegen_models")
+      const result = await run(tool.input.parse(args), signal, undefined, tool.name)
+      const output = tool.output.parse(result.output)
+      if (!("providers" in output)) throw new Error("Expected a provider catalog")
+      return { output, text: v2Text(result.content) }
+    },
   }
 }
 
@@ -590,7 +597,8 @@ export async function v2Harness(directory: string, flavour: Flavour, toolName = 
     denyWebfetch: loaded.denyWebfetch,
     async execute(rawArgs: unknown, signal?: AbortSignal) {
       const result = await loaded.run(rawArgs, signal, undefined, toolName)
-      return { message: v2Text(result.content), out: result.output?.out, versioned: result.output?.versioned }
+      const saved = "out" in result.output ? result.output : undefined
+      return { message: v2Text(result.content), out: saved?.out, versioned: saved?.versioned }
     },
   }
 }

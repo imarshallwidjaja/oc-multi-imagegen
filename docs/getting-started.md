@@ -1,8 +1,8 @@
 # Getting started
 
-[README](../README.md) · [Backends](backends.md) · [Permissions](permissions.md)
+[README](../README.md) · [Providers](backends.md) · [Permissions](permissions.md)
 
-The quickest path is the default Codex backend, which uses your ChatGPT sign-in in OpenCode. You don't need a separate OpenAI Images API key for it.
+Connect the image provider you want to use. The example below uses Codex with your ChatGPT sign-in in OpenCode. You don't need a separate OpenAI Images API key for it.
 
 ## Install from npm
 
@@ -25,17 +25,17 @@ Use `oc-multi-imagegen@4.0.0` instead of the bare package name to select that ex
 
 ## Sign in for Codex
 
-Use OpenCode's ChatGPT sign-in for the `openai` provider, and choose **Codex browser (legacy)** or **Codex device code (legacy)**. The **Sign in with ChatGPT** token-sharing connection and an OpenAI API key don't work with this image endpoint. [Backend authentication](backends.md#codex) explains how the plugin resolves the connection.
+Use OpenCode's ChatGPT sign-in for the `openai` provider, and choose **Codex browser (legacy)** or **Codex device code (legacy)**. The **Sign in with ChatGPT** token-sharing connection and an OpenAI API key don't work with this image endpoint. [Provider authentication](backends.md#codex) explains how the plugin resolves the connection.
 
-Leave `OC_MULTI_IMAGEGEN_BACKEND` unset, or set it to `codex` in the OpenCode server's environment, and don't select another backend in the plugin options described under [other backends](#other-backends).
+With the default setup, ask your agent to check `imagegen_models({})` for current connections. OAuth appears as provisional because OpenCode reports the sign-in method ID only when the plugin resolves the credential after permission. To limit the plugin to Codex, set `"options": { "backend": "codex" }` on its [plugin entry](backends.md#plugin-options).
 
 ## Make your first image
 
 Ask the agent:
 
-> Create a wide, hand-painted illustration of a woodland post office at sunset and save it as `images/post-office.png`.
+> Use Codex to create a wide, hand-painted illustration of a woodland post office at sunset and save it as `images/post-office.png`.
 
-The agent can load the bundled `oc-multi-imagegen` skill, call `imagegen`, inspect the saved image and pass it to `imageedit` as a reference for another image. Both tools have the same role on every backend. They save native PNG, JPEG or WebP bytes, or GIF and SVG from `imagegen` on the OpenAI Images API backend, and adjust the extension to match. Use the returned `out` path for reads and subsequent edits. When a provider returns more than one image, the result also lists every saved file in `outputs` (see [output files](tool-reference.md#output-files)). An SVG result can't be a reference image; a GIF result can be one only on a backend that accepts GIF references, such as `opencode`. The tools also work when the skill isn't available or permitted.
+The agent can load the bundled `oc-multi-imagegen` skill, call `imagegen`, inspect the saved image and pass it to `imageedit` as a reference for another image. Both tools have the same role on every provider. They save native PNG, JPEG or WebP bytes, or GIF and SVG from `imagegen` on the OpenAI Images API provider, and adjust the extension to match. Use the returned `out` path for reads and subsequent edits. When a provider returns more than one image, the result also lists every saved file in `outputs` (see [output files](tool-reference.md#output-files)). An SVG result can't be a reference image; a GIF result can be one only on a provider that accepts GIF references, such as `opencode`. The tools also work when the skill isn't available or permitted.
 
 For an edit, name the existing file from the result's `out` and the change; the agent sends both to `imageedit`. If the result above is `images/post-office.png`:
 
@@ -43,11 +43,13 @@ For an edit, name the existing file from the result's `out` and the change; the 
 
 OpenCode may ask you to allow the image operation. For restricted agents or prompt-free operation, configure [permissions](permissions.md). Prompts and reference images go to the selected provider, and generation uses that account's image access and quota.
 
-## Other backends
+## Other providers
 
-Use the [backend guide](backends.md) to configure the OpenAI Images API, NanoGPT or the image models of OpenCode's connected providers. Select backends in one of two ways:
+The plugin discovers connections on demand. For the OpenAI Images API or NanoGPT, save a dedicated key with `opencode auth login openai-images` or `opencode auth login nano-gpt-images`. For `opencode`, use the image models of OpenCode's connected providers. See the [provider guide](backends.md).
 
-- **Plugin options** select one backend or several, and apply when OpenCode reloads the plugin:
+All four providers are eligible by default. To restrict the choices:
+
+- **Plugin options** select one provider or several, and apply when OpenCode reloads the plugin:
 
   ```jsonc
   {
@@ -55,11 +57,11 @@ Use the [backend guide](backends.md) to configure the OpenAI Images API, NanoGPT
   }
   ```
 
-- **`OC_MULTI_IMAGEGEN_BACKEND`** in the environment of the OpenCode **server process** selects one backend, and a change needs a server restart. OpenCode's shared background service doesn't inherit the shell you run `opencode` from, so a variable exported there doesn't reach the plugin. [Server environment](backends.md#server-environment) shows where to set it.
+- **`OC_MULTI_IMAGEGEN_BACKEND`** in the environment of the OpenCode **server process** selects one provider, and a change needs a server restart. OpenCode's shared background service doesn't inherit the shell you run `opencode` from, so a variable exported there doesn't reach the plugin. [Server environment](backends.md#server-environment) shows where to set it.
 
-Use either the options or the variable. Setting both fails the plugin load.
+Setting `backend` or `backends` together with the variable fails the plugin load. You can combine `disabledProviders` with either restriction to exclude plugin providers. See [plugin options](backends.md#plugin-options).
 
-Save API keys in OpenCode, as the [backend guide](backends.md) describes for each backend. The plugin also reads a key from the server environment, and never from plugin options. The `opencode` backend also needs OpenCode's `generate_image` permission for each model it uses; see [permissions](permissions.md#opencode-backend-and-generate_image).
+Save API keys in OpenCode, as the [provider guide](backends.md) describes for each provider. The plugin also reads a key from the server environment, and never from plugin options. The `opencode` provider also needs OpenCode's `generate_image` permission for each model it uses; see [permissions](permissions.md#opencode-provider-and-generate_image).
 
 For the server environment, systemd, credential precedence or a sign-in error, start with [configuration and authentication](backends.md#configuration).
 
@@ -77,26 +79,30 @@ Version 4.0.0 is a breaking release. Check each item that applies to your setup.
 - The plugin no longer reads `auth.json` or `OPENCODE_AUTH_CONTENT`. Codex uses the active `openai` connection in OpenCode, and image API keys come from the namespaced environment variable or a key saved in OpenCode, in that order. See [key precedence](backends.md#key-precedence).
 - Save image keys with `opencode auth login openai-images` or `opencode auth login nano-gpt-images`, or connect the matching integration. The OpenCode 1 form `--provider <id>` no longer applies.
 - Codex accepts only the legacy ChatGPT sign-in methods, **Codex browser (legacy)** and **Codex device code (legacy)**. If your `openai` connection uses **Sign in with ChatGPT**, sign in again with one of the legacy methods; see [sign in for Codex](#sign-in-for-codex).
-- OpenCode 2.6.6 runs the plugin in a shared background service that doesn't inherit your shell's environment. If you exported `OC_MULTI_IMAGEGEN_BACKEND` or an image key in your shell, move the backend choice to plugin options or the service environment, and save the key in OpenCode. See [server environment](backends.md#server-environment).
+- OpenCode 2.6.6 runs the plugin in a shared background service that doesn't inherit your shell's environment. If you exported `OC_MULTI_IMAGEGEN_BACKEND` or an image key in your shell, move the provider choice to plugin options or the service environment, and save the key in OpenCode. See [server environment](backends.md#server-environment).
 
 **Permissions**
 
 - Write rules in the OpenCode 2 `permissions` list, which [permissions](permissions.md#rules) describes.
-- The `opencode` backend's `imagegen` and `imageedit` now also need OpenCode's `generate_image` permission on the exact model reference, in addition to the plugin's own rule. `imagegen_models` needs only the plugin's rule. See [OpenCode backend and generate_image](permissions.md#opencode-backend-and-generate_image).
+- The `opencode` provider's `imagegen` and `imageedit` now also need OpenCode's `generate_image` permission on the exact model reference, in addition to the plugin's own rule. `imagegen_models` needs only the plugin's rule. See [OpenCode provider and generate_image](permissions.md#opencode-provider-and-generate_image).
 
 **Results**
 
 - When a provider returns several images, the plugin saves every valid one instead of refusing the response or keeping only one. The first saved image gets the requested path; the others get `-1`, `-2` and so on before the extension, numbered by successful saves. When more than one image is saved, the structured output adds `outputs`, a list of every saved file, including the first. `out`, `versioned`, the metadata and the preview describe the first image. Callers that expect exactly one file should read `outputs` when it is present. See [several returned images](tool-reference.md#several-returned-images).
 - If any returned image can't be saved, the call fails after trying the rest. The error lists the paths already saved, which are kept, and the error for each failed image by its position. The plugin doesn't retry.
-- On every backend, the result message can list a bounded set of the settings and warnings the provider reports. Warnings that look unsafe to show are omitted. See [provider-reported settings and warnings](tool-reference.md#provider-reported-settings-and-warnings).
+- On every provider, the result message can list a bounded set of the settings and warnings the provider reports. Warnings that look unsafe to show are omitted. See [provider-reported settings and warnings](tool-reference.md#provider-reported-settings-and-warnings).
 
-**Backend changes**
+**Provider changes**
 
-- The `opencode` backend accepts up to 16 references, each at most 20 MiB, up from eight.
+- The default now permits all four providers. Review wildcard grants before upgrading. To retain Codex alone, set `"backend": "codex"` in the plugin options. To exclude specific providers from discovery and calls, use `disabledProviders` in [plugin options](backends.md#plugin-options).
+- `imagegen_models({ provider: "codex" })` now shows defaults and limits locally. Codex has no authoritative model list. Its OAuth status remains provisional until a permitted image call checks the sign-in method.
+- In Code Mode, read `providers` and `next` from the [model discovery result](tool-reference.md#model-discovery). Use `{ all: true }` alone to include live lists with permission.
+- Replace provider-specific tool paths with the [shared tool paths](tool-reference.md#tool-paths). Pass `provider` on image calls unless configuration permits exactly one provider. With several providers, `imagegen_models({})` checks connections and `imagegen_models({ provider: "openai-api" })` requests the OpenAI model list.
+- The `opencode` provider accepts up to 16 references, each at most 20 MiB, up from eight.
 - The OpenAI Images API tools take two optional controls: `complexity` (`low`, `medium` or `high`) for `gpt-image-2.6-sunburst` and `gpt-image-2.6-flare`, and `output_compression` (0 to 100) for JPEG and WebP output. See [Codex and OpenAI arguments](tool-reference.md#codex-and-openai-arguments).
 - NanoGPT's `imagegen_models` can combine an exact `model` with `operation` to describe one operation. Model limits are unchanged.
 
-Tool names, Code Mode paths, backend IDs, environment variables and plugin options are unchanged. If you made Codex or OpenAI reference edits with `imagegen` before 3.0.0, also see [moving reference edits to imageedit](tool-reference.md#moving-reference-edits-to-imageedit).
+If you made Codex or OpenAI reference edits with `imagegen` before 3.0.0, also see [moving reference edits to imageedit](tool-reference.md#moving-reference-edits-to-imageedit).
 
 ## Local development
 

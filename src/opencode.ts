@@ -10,6 +10,7 @@ import {
   type GenerationToolSpec,
   RASTER_MEDIUM,
 } from "./imagegen"
+import { type Model, type ModelAnswer, toolDetail } from "./models"
 import { decodeImage, type ProviderImages, providerReport } from "./provider-images"
 import {
   GENERATION_MOVED_ARGUMENTS,
@@ -83,7 +84,7 @@ const modelField = (operation: string) =>
       }
     })
     .describe(
-      `Required image model as ${MODEL_FORMAT}, from ${MODELS_TOOL}${operation === "edit" ? ", which marks the models that accept input images (edit: yes)" : ""}. The model ID can contain further slashes.`,
+      `Required image model as ${MODEL_FORMAT}, from ${MODELS_TOOL}${operation === "edit" ? ", which marks the models that accept input images (edit: yes; in Code Mode, operations includes edit)" : ""}. The model ID can contain further slashes.`,
     )
 
 const ASPECT = /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/
@@ -99,7 +100,7 @@ const controlFields = {
     )
     .nullish()
     .describe(
-      "Optional aspect ratio WIDTH:HEIGHT, for example 1:1, 16:9 or 9:16, passed to the model's provider. Omitted, the provider chooses.",
+      "Optional aspect ratio WIDTH:HEIGHT of positive numbers, for example 1:1, 16:9 or 9:16, passed to the model's provider. Omitted, the provider chooses.",
     ),
   resolution: z
     .string()
@@ -110,7 +111,7 @@ const controlFields = {
     ),
 }
 
-const SIZE_MOVED = "This backend takes no size: use aspect (for example 16:9) and resolution (for example 2K) instead."
+const SIZE_MOVED = "This provider takes no size: use aspect (for example 16:9) and resolution (for example 2K) instead."
 
 const generateSchema = strictArgs(
   IMAGEGEN_TOOL,
@@ -157,7 +158,7 @@ async function authorizeModel(credential: HostCredential, args: GenerateArgs | E
   const model = models.find((candidate) => candidate.providerID === ref.providerID && candidate.id === ref.id)
   if (!model) {
     throw new Error(
-      `${ref.providerID}/${ref.id} is not an enabled image model in OpenCode. Call ${MODELS_TOOL} to list the available ones.`,
+      `${ref.providerID}/${ref.id} is not an enabled image model in OpenCode. Call ${MODELS_TOOL} with provider "opencode" to list the available ones.`,
     )
   }
   if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant)) {
@@ -229,7 +230,7 @@ function resultNote(args: GenerateArgs | EditArgs, report?: string) {
 }
 
 const SUBJECT = "an OpenCode-connected image model"
-const DISCOVERY = `Call ${MODELS_TOOL} first and pass a providerID/modelID it lists as model.`
+const DISCOVERY = `Call ${MODELS_TOOL} first with provider "opencode" and pass a providerID/modelID it lists as model.`
 const NO_REPEAT = "Do not repeat a rejected call unchanged."
 const ASPECT_DETAIL =
   "Set the shape with aspect and resolution, not size; they are requests, so check the returned dimensions when they matter."
@@ -257,7 +258,7 @@ export const opencodeImageedit = {
   operation: "edit",
   description: describeEditTool({
     subject: SUBJECT,
-    discovery: `Call ${MODELS_TOOL} first and pass a model it marks edit: yes.`,
+    discovery: `Call ${MODELS_TOOL} first with provider "opencode" and pass a model it marks edit: yes (in Code Mode, one whose operations includes "edit").`,
     requires: "Uses the model's OpenCode provider connection; the prompt and images are sent to it.",
     critical: NO_REPEAT,
     details: [NATIVE_CALL, ASPECT_DETAIL],
@@ -291,36 +292,61 @@ function describeModel(model: HostImageModel) {
   return `- ${refOf(model)} (${model.name}); edit: ${acceptsInputImages(model) ? "yes" : "no"}${variants}`
 }
 
-function listModels(all: readonly HostImageModel[], args: z.output<typeof modelsSchema>) {
-  const models = all.filter(isEnabledImageModel)
-  if (args.model) {
-    const found = models.find((model) => refOf(model) === args.model)
-    return found
-      ? describeModel(found)
-      : `${args.model} is not an enabled image model in OpenCode. Call ${MODELS_TOOL} without arguments to list them.`
-  }
+function listModels(all: readonly HostImageModel[], args: z.output<typeof modelsSchema>): ModelAnswer {
+  const models = [...new Map(all.filter(isEnabledImageModel).map((m) => [refOf(m), m])).values()]
   const words = args.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? []
   const matching = models.filter((model) => {
+    if (args.model) return refOf(model) === args.model
     const text = `${refOf(model)} ${model.name}`.toLowerCase()
     return words.every((word) => text.includes(word))
   })
+  const guidance = `Pass ${MODEL_FORMAT} as model. Use a listed variant and omit wildcards and backslashes. Only models with image input can edit. The host provider decides which aspect and resolution requests it accepts. ${NATIVE_CALL}`
+  const catalog = {
+    guidance,
+    models: matching.map(
+      (m): Model => ({
+        id: refOf(m),
+        name: m.name,
+        variants: m.variants.map((v) => v.id),
+        operations: acceptsInputImages(m) ? ["generate", "edit"] : ["generate"],
+      }),
+    ),
+  }
+  if (args.model) {
+    const found = matching[0]
+    if (!found)
+      return {
+        ...catalog,
+        content: `${args.model} is not an enabled image model in OpenCode. Call ${MODELS_TOOL} with only provider "opencode" to list them.`,
+      }
+    const example = { model: refOf(found) }
+    const details = [toolDetail("generate", generateSchema, example)]
+    if (acceptsInputImages(found)) details.push(toolDetail("edit", editSchema, example))
+    return { ...catalog, details, content: `${describeModel(found)}\n${guidance}` }
+  }
   const scope = words.length ? ` matching "${args.query}"` : ""
   if (!matching.length) {
-    return models.length
-      ? `No enabled image model${scope}; ${models.length} enabled image models exist. Call ${MODELS_TOOL} without a query to list them.`
-      : "No enabled image model is connected in OpenCode. Connect a provider that offers image models, then call this again."
+    return {
+      ...catalog,
+      content: models.length
+        ? `No enabled image model${scope}; ${models.length} enabled image models exist. Call ${MODELS_TOOL} with only provider "opencode" to list them.`
+        : "No enabled image model is connected in OpenCode. Connect a provider that offers image models, then call this again.",
+    }
   }
-  return [
-    `Enabled OpenCode image models${scope} (${matching.length} of ${models.length}). Pass providerID/modelID, or providerID/modelID#variant, as model:`,
-    ...matching.map(describeModel),
-  ].join("\n")
+  return {
+    ...catalog,
+    content: [
+      `Enabled OpenCode image models${scope} (${matching.length} of ${models.length}). Pass providerID/modelID, or providerID/modelID#variant, as model:`,
+      ...matching.map(describeModel),
+    ].join("\n"),
+  }
 }
 
 export const opencodeModels = defineLookupTool({
   name: MODELS_TOOL,
   description: [
     `List the enabled image models OpenCode's connected providers offer, or check one exact providerID/modelID. Call it first, before choosing a model for ${IMAGEGEN_TOOL} or ${IMAGEEDIT_TOOL}.`,
-    "Each entry shows its variants and whether it accepts input images (edit: yes), which imageedit needs.",
+    'Each entry shows its variants and whether it accepts input images, which imageedit needs: edit: yes in direct text, or operations includes "edit" in Code Mode.',
     "It asks for permission, generates nothing and is not cached.",
   ].join(" "),
   schema: modelsSchema,
@@ -330,7 +356,8 @@ export const opencodeModels = defineLookupTool({
 
 export const opencodeBackend = {
   id: "opencode",
-  summary: "OpenCode connected image models (aspect and resolution)",
+  summary:
+    "OpenCode (required providerID/modelID from the enabled catalog, edit: yes or operations including edit for references, aspect and resolution). Requires generate_image permission on the exact model and variant",
   credential: opencodeCredential,
   tools: [defineImageTool(opencodeImagegen), defineImageTool(opencodeImageedit), opencodeModels],
 } satisfies Backend

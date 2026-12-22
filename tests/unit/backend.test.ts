@@ -3,17 +3,17 @@ import { z } from "zod"
 import { selectBackends } from "../../src/backend"
 import { SKILL_NAME } from "../../src/skill"
 import { isolateEnvironment } from "./fixtures"
-import { loadV2Tool } from "./hosts"
+import { loadV2Tool, SHARED_SIZE } from "./hosts"
 
 isolateEnvironment()
 
-const toolsOf = (backend: string) => selectBackends({ backend })[0].tools
+const toolsOf = (backend: string) => selectBackends({ backend }).backends[0].tools
 
 describe("backend tools", () => {
   test("declares the tools of each backend", () => {
     const names = (backend: string) => toolsOf(backend).map((tool) => tool.name)
 
-    expect(names("codex")).toEqual(["imagegen", "imageedit"])
+    expect(names("codex")).toEqual(["imagegen", "imageedit", "imagegen_models"])
     expect(names("openai-api")).toEqual(["imagegen", "imageedit", "imagegen_models"])
     expect(names("nano-gpt")).toEqual(["imagegen", "imageedit", "imagegen_models"])
     expect(names("opencode")).toEqual(["imagegen", "imageedit", "imagegen_models"])
@@ -65,8 +65,8 @@ describe("backend tools", () => {
     "nano-gpt": { imagegen: [nanoNoRetry], imageedit: [nanoNoRetry] },
     opencode: {
       imagegen: nativeCues,
-      imageedit: ["marks edit: yes", ...nativeCues],
-      imagegen_models: ["accepts input images (edit: yes)", "permission"],
+      imageedit: ['marks edit: yes (in Code Mode, one whose operations includes "edit")', ...nativeCues],
+      imagegen_models: ['edit: yes in direct text, or operations includes "edit" in Code Mode', "permission"],
     },
   }
   test.each(["codex", "openai-api", "nano-gpt", "opencode"] as const)(
@@ -94,17 +94,6 @@ describe("backend tools", () => {
 })
 
 describe("OpenCode 2 backend selection", () => {
-  test("loads Codex without a variable, whether or not the host passes empty options", async () => {
-    expect((await loadV2Tool({ pluginOptions: undefined })).tool.description).toContain("ChatGPT OAuth")
-    expect((await loadV2Tool({ pluginOptions: {} })).tool.description).toContain("ChatGPT OAuth")
-  })
-
-  test("loads the backend the variable selects", async () => {
-    process.env.OC_MULTI_IMAGEGEN_BACKEND = "openai-api"
-
-    expect((await loadV2Tool()).tool.description).toContain("OpenAI Images API")
-  })
-
   test.each([
     [
       "an unknown backend variable",
@@ -121,13 +110,15 @@ describe("OpenCode 2 backend selection", () => {
   test("OpenCode 2 loads the backend its option selects", async () => {
     const { tool } = await loadV2Tool({ pluginOptions: { backend: "openai-api" } })
 
-    expect(tool.description).toContain("OpenAI Images API")
+    const input = { prompt: "a cat", out: "cat.png", size: SHARED_SIZE }
+    expect(tool.input.safeParse({ ...input, output_format: "webp" }).success).toBe(true)
+    expect(tool.input.safeParse({ ...input, provider: "codex" }).success).toBe(false)
   })
 })
 
 // OpenCode 2 selects one or more backends from its plugin options, or else from the variable.
 describe("selectBackends", () => {
-  const ids = (options: unknown) => selectBackends(options).map((backend) => backend.id)
+  const ids = (options: unknown) => selectBackends(options).backends.map((backend) => backend.id)
   // An operator can misplace a secret in the options, so no error may repeat an option's value.
   const SECRET = "sk-misplaced-secret"
   const failure = (options: unknown) => {
@@ -139,8 +130,20 @@ describe("selectBackends", () => {
     throw new Error("selectBackends did not fail")
   }
 
-  test.each([undefined, null, {}])("selects Codex for the options %p without the variable", (options) => {
-    expect(ids(options)).toEqual(["codex"])
+  test.each([undefined, null, {}, { disabledProviders: [] }])("permits all providers for %p", (options) => {
+    expect(ids(options)).toEqual(["codex", "openai-api", "nano-gpt", "opencode"])
+  })
+
+  test("exclusions narrow default, ordered and environment selections", () => {
+    const disabledProviders = ["nano-gpt", "codex"]
+    expect(ids({ disabledProviders })).toEqual(["openai-api", "opencode"])
+    expect(ids({ backends: ["opencode", "codex", "openai-api"], disabledProviders })).toEqual([
+      "opencode",
+      "openai-api",
+    ])
+    process.env.OC_MULTI_IMAGEGEN_BACKEND = "opencode"
+    expect(ids({ disabledProviders })).toEqual(["opencode"])
+    expect(failure({ disabledProviders: ["opencode"] })).toContain("no image providers")
   })
 
   test.each(["codex", "openai-api", "nano-gpt", "opencode"])("selects %s from the variable", (backend) => {
@@ -154,7 +157,7 @@ describe("selectBackends", () => {
     ["OPENAI-API", "is not a known backend"],
     ["nano-gpt ", "is not a known backend"],
     [" openai-api", "is not a known backend"],
-  ])("fails for the value %j instead of falling back to Codex, and does not repeat it", (value, reason) => {
+  ])("fails for the value %j without repeating it", (value, reason) => {
     process.env.OC_MULTI_IMAGEGEN_BACKEND = value
     const error = failure(undefined)
     expect(error).toContain(`OC_MULTI_IMAGEGEN_BACKEND ${reason}. Use codex, openai-api, nano-gpt or opencode`)
@@ -190,6 +193,10 @@ describe("selectBackends", () => {
     ["a backends string", { backends: SECRET }, '"backends" option must be a non-empty list'],
     ["an unknown entry in backends", { backends: ["codex", SECRET] }, "backends[1] in the oc-multi-imagegen options"],
     ["a repeated backend", { backends: ["codex", "codex"] }, '"backends" option lists codex more than once'],
+    ["a disabledProviders string", { disabledProviders: SECRET }, '"disabledProviders" option must be a list'],
+    ["an unknown exclusion", { disabledProviders: ["codex", SECRET] }, "disabledProviders[1]"],
+    ["a repeated exclusion", { disabledProviders: ["codex", "codex"] }, "lists codex more than once"],
+    ["an excluded selection", { backend: "codex", disabledProviders: ["codex"] }, "no image providers"],
   ])("fails for %s without repeating any value", (_name, options, message) => {
     const error = failure(options)
 

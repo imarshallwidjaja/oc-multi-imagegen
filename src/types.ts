@@ -1,12 +1,13 @@
 import type { z } from "zod"
 import type { CredentialSpec, ImageCredential } from "./credential"
+import type { ModelAnswer } from "./models"
 
 // What a tool's reference images must satisfy, checked when the files are read and before the request is sent.
 // `maxBytes` bounds the file itself; `maxDataUrlLength` bounds its base64 data URL.
 export type ReferenceRules = { mimeTypes?: readonly string[]; maxDataUrlLength?: number; maxBytes?: number }
 
-// Registration and execution use the complete schema, including refinements.
-export type ToolSchema = z.ZodObject<z.core.$ZodLooseShape, z.core.$ZodObjectConfig>
+// Provider schemas retain all refinements when exposed through a shared tool.
+export type ToolSchema = z.ZodObject<Record<string, z.ZodType>, z.core.$ZodObjectConfig>
 
 // What a host adapter supplies for a call that reaches the provider. The shared flows invoke these in order:
 // authorize, then resolveCredential (an image call resolves its directory between the two).
@@ -42,13 +43,13 @@ export type ImageTool = {
 }
 
 // A tool that asks the provider for information with the backend's credential, after the host allows it. It reads
-// and writes no files, needs no session directory and returns text.
+// and writes no files and needs no session directory. Only an aggregate lookup can report a partial catalog.
 export type LookupTool = {
   kind: "lookup"
   name: string
   description: string
   schema: ToolSchema
-  run: (rawArgs: unknown, host: ProviderAccess) => Promise<string>
+  run: (rawArgs: unknown, host: ProviderAccess, aggregate?: boolean) => Promise<ModelAnswer | undefined>
 }
 
 // A tool that answers from data in this package. It needs no permission, credential, file or provider access.
@@ -57,7 +58,7 @@ export type InfoTool = {
   name: string
   description: string
   schema: ToolSchema
-  run: (rawArgs: unknown) => string
+  run: (rawArgs: unknown) => ModelAnswer
 }
 
 export type BackendTool = ImageTool | LookupTool | InfoTool

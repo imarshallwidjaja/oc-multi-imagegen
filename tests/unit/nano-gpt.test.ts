@@ -960,6 +960,42 @@ describe("imagegen_models through OpenCode 2", () => {
   // A model description ends with its argument schema as JSON.
   const schemaIn = (text: string) => JSON.parse(text.slice(text.indexOf("{")))
 
+  test("each local model and operation exposes only its controls and a valid shared call", async () => {
+    const { models, toolNamed, calls } = await loadV2Tool()
+    const provider = "nano-gpt"
+    for (const record of MODELS) {
+      const { output, text } = await models({ provider, model: record.id, operation: record.operation })
+      const info = output.providers[0]
+      expect(info.models).toMatchObject([{ id: record.id, operations: [record.operation] }])
+      expect(info.details).toHaveLength(1)
+      const detail = info.details?.[0]
+      expect(detail).toEqual(schemaIn(text))
+      if (!detail) throw new Error("Missing detail")
+      expect(detail.example).toMatchObject({ provider, model: record.id })
+      expect(toolNamed(detail.tool).input.safeParse(detail.example).success).toBe(true)
+      for (const name of CONTROL_NAMES) {
+        const control = controlsOf(record).find((c) => c.name === name)
+        if (!control) expect(detail.properties).not.toHaveProperty(name)
+        else if (control.values) expect(detail.properties[name]).toMatchObject({ enum: control.values })
+        else
+          expect(detail.properties.seed).toMatchObject({
+            type: "integer",
+            description: expect.stringContaining("reproducibility"),
+          })
+      }
+      if (record.operation === "edit")
+        expect(detail.properties.images).toMatchObject({ maxItems: record.maxReferences })
+      // The limit counts trimmed code points, which JSON Schema maxLength cannot express.
+      expect(detail.properties.prompt).not.toHaveProperty("maxLength")
+      const limit = `${record.maxPromptCodePoints} Unicode code points after trimming.`
+      if (record.maxPromptCodePoints) {
+        expect(detail.properties.prompt.description).toEndWith(`At most ${limit}`)
+        expect(detail.notes).toContain(`Prompt: at most ${limit}`)
+      } else expect(String(detail.properties.prompt.description)).not.toContain("Unicode code points")
+    }
+    expect([...calls.assert, ...calls.active, ...calls.resolve, ...calls.modelList]).toEqual([])
+  })
+
   test.each([
     ["generate", "imagegen", "imageedit"],
     ["edit", "imageedit", "imagegen"],
@@ -1030,7 +1066,16 @@ describe("imagegen_models through OpenCode 2", () => {
     expect(schema.additionalProperties).toBe(false)
     expect(schema.properties.resolution.enum).toEqual(model.resolutions)
     expect(schema.properties.images.maxItems).toBe(10)
-    expect(Object.keys(schema.properties)).toEqual(["model", "prompt", "out", "preview", "resolution", "images"])
+    expect(Object.keys(schema.properties)).toEqual([
+      "provider",
+      "model",
+      "prompt",
+      "out",
+      "preview",
+      "resolution",
+      "images",
+    ])
+    expect(schema.properties.provider).toEqual({ const: "nano-gpt" })
     expect(schema.properties.images.items).toEqual({ type: "string", minLength: 1 })
   })
 
@@ -1064,6 +1109,22 @@ describe("imagegen_models through OpenCode 2", () => {
       expect(schemas.imageedit.properties.resolution.enum).not.toContain("4k")
       expect(text).toContain("plugin excludes 4k editing")
     }
+  })
+
+  test.each(DUAL_IDS)("lists %s once with both operation purposes and the family text once", async (id) => {
+    const generate = findModel("generate", id) as NanoModel
+    const edit = findModel("edit", id) as NanoModel
+    const { models } = await loadV2Tool({ backend: "nano-gpt" })
+
+    const listed = (await models({ family: generate.family })).output.providers[0].models.filter((m) => m.id === id)
+
+    expect(listed).toHaveLength(1)
+    const [{ purpose, operations }] = listed
+    expect(operations).toEqual(["generate", "edit"])
+    const base = generate.purpose.replace(" Creates an image from text.", "")
+    expect(purpose).toBe(
+      `${base} Creates an image from text. Edits or combines up to ${edit.maxReferences} reference images.`,
+    )
   })
 
   test.each([

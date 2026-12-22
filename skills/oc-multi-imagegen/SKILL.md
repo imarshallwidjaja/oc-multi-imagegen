@@ -5,26 +5,30 @@ description: "Use when the operator wants an image made or changed by an image m
 
 # Image generation and editing
 
-Tool descriptions and schemas define each backend's arguments, formats, defaults and limits, and override this skill. Read them before each call.
+Tool descriptions and schemas define each provider's arguments, formats, defaults and limits, and override this skill. Read them before each call.
 
 ## Authority
 
-- For advice, do not generate or edit. General advice needs no account access. Before choosing a model or checking availability, use the selected backend's `imagegen_models` where offered and permitted; a lookup spends no image quota.
+- For advice, do not generate or edit. General advice needs no account access. Before choosing a model or checking availability, use `imagegen_models` where permitted. A lookup spends no image quota.
 - Image calls can cost money or quota. Respect the chosen provider, model, image count and budget, including corrections. Ask before exceeding that scope.
-- The plugin checks the tool permission on its backend. For generation and editing on `opencode` it also checks `generate_image` on the exact model and variant. The built-in tool uses that same model permission. Leave each permission decision to the host and operator.
-- An "OpenAI image API key" means the plugin's `openai-api` backend, not Codex or the host's `generate_image`.
+- The plugin checks image permissions on the requested provider. For generation and editing on `opencode` it also checks `generate_image` on the exact model and variant. The built-in tool uses that same model permission. Leave each permission decision to the host and operator.
+- An "OpenAI image API key" means the plugin's `openai-api` provider, not Codex or the host's `generate_image`.
 - Take tool paths from the host's tool list or Code Mode search, never from memory.
 - Prefer plugin tools for precise controls, immediate chaining or collision-safe saves. The built-in `generate_image` runs in the background and may overwrite files. Follow its own instructions and wait for its completion notice. The workflow below applies to the plugin.
 
-## Backend and model
+## Provider and model
 
-- With several backends, use the operator's choice, else the one with the needed controls; say which.
+- With several providers, `imagegen_models({})` checks current connections and shows local models. With one configured provider, `{}` runs its model lookup, which can require account access.
+- To compare all permitted providers, pass `{ all: true }` alone. Each live list needs separate permission. In Code Mode, filter `providers[].models` by `operations` (`generate` or `edit`). Keep the provider ID, `status` and `source` with each choice. Report skipped or failed catalogs when they affect the answer.
+- For the chosen provider, look up the exact model ID without a variant. For Codex pass only `provider`. Read `details` for the intended tool's required fields, optional controls, combinations and examples. Replace example prompts, paths and references with the authorized inputs.
+- Use the operator's chosen provider. If the provider is open, identify which meets the brief and say which you intend to use. Ask when the choice affects billing or upload authorization. A connection alone grants neither.
+- Pass the same `provider` to `imagegen_models`, `imagegen` and `imageedit`. For example, `imagegen_models({ provider: "opencode" })` checks the enabled image catalog with permission. Use a listed `providerID/modelID` as `model` and keep `provider: "opencode"`.
 - Never guess IDs or silently substitute models. If a requested model cannot meet a requirement, explain the conflict and ask.
 - A configured key does not establish access. A listing shows visibility; verify the operation and controls separately.
 - The OpenAI Images API can receive an unlisted ID. If `imagegen_models` alone returns 403 for missing `api.model.read`, an otherwise authorized request may use the named ID or documented default. OpenAI decides whether to accept it. This exception never overrides a permission denial.
 - NanoGPT: query the local `imagegen_models` catalogue with both `model` and `operation` (`generate` or `edit`). Check controls and limits for that operation even when both use the same ID.
-- `opencode`: use an enabled model `imagegen_models` lists; an edit model must show `edit: yes`, and a `#variant` must be listed.
-- Codex has no model catalog; a model or quality override is a request it may ignore.
+- `opencode`: use an enabled model `imagegen_models` lists; an edit model must show `edit: yes` in direct text, or have `operations` that includes `"edit"` in Code Mode, and a `#variant` must be listed.
+- `codex`: OAuth is provisional until the permitted call verifies the sign-in method. The local lookup gives defaults and limits. Codex has no model catalog; a model or quality override is a request it may ignore.
 
 ## Medium and format
 
@@ -36,10 +40,10 @@ Tool descriptions and schemas define each backend's arguments, formats, defaults
 
 `imagegen` takes text only; `imageedit` needs references. Before an edit, correction or sibling, check that both the input and the output fit:
 
-1. Check edit support, reference count, file sizes and types. Use PNG, JPEG or WebP within the tool limits. SVG cannot be a reference. The `opencode` backend accepts GIF input; Codex acceptance is uncertain.
+1. Check edit support, reference count, file sizes and types. Use PNG, JPEG or WebP within the tool limits. SVG cannot be a reference. The `opencode` provider accepts GIF input; Codex acceptance is uncertain.
 2. Check the requested output separately. GIF input does not imply GIF output. Only the OpenAI Images API `imagegen` offers GIF and SVG output, without references.
 
-When either fails, such as a photo-guided SVG or animated GIF, explain the conflict and ask. Offer authorized local work in code, or a text-only `imagegen` call where it supports the format and the operator accepts losing the reference. Never silently drop a required reference or change backend or format.
+When either fails, such as a photo-guided SVG or animated GIF, explain the conflict and ask. Offer authorized local work in code, or a text-only `imagegen` call where it supports the format and the operator accepts losing the reference. Never silently drop a required reference or change provider or format.
 
 - Use local paths for files already on disk. Pass HTTPS references and masks directly without downloading them first. The plugin checks `webfetch` for each URL and redirect.
 - References and masks go to the provider. Confirm that uploads of private files to that provider are authorized.
@@ -93,8 +97,8 @@ Choose and verify an anchor first. If it passes both edit checks, use it as the 
 
 - On partial failure, preserve and inspect retained files where permitted. Report saved paths, indexed errors and possible charges, even if no success result was returned. On cancellation, stop; report any retained paths and errors without starting further work.
 - Never resubmit an unchanged failure. Correct a demonstrably invalid input within scope only when the failed attempt could not have been billed. After partial results or uncertain billing, report and ask before any new call.
-- After a permission denial, or an authentication, balance, quota or network failure, stop and report. Do not switch tool, backend or model, or use `generate_image`, to get around it.
+- After a permission denial, or an authentication, balance, quota or network failure, stop and report. Do not switch tool, provider or model, or use `generate_image`, to get around it.
 
 ## Report
 
-For each final file give its path, backend and model requested, references and roles, checks and results, and any post-processing (upscaling, patching, matting). Say when a result was unchecked or differs from the request.
+For each final file give its path, provider and model requested, references and roles, checks and results, and any post-processing (upscaling, patching, matting). Say when a result was unchecked or differs from the request.

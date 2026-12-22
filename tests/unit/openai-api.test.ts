@@ -7,7 +7,10 @@ import type { ImageCredential, KeyCredential } from "../../src/credential"
 import { readReferenceImages } from "../../src/input-image"
 import { openaiApiBackend, openaiApiImageedit, openaiApiImagegen, openaiApiModels } from "../../src/openai-api"
 import { lookUpOpenAiModels } from "../../src/openai-models"
-import { JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, solidPng } from "./fixtures"
+import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, solidPng } from "./fixtures"
+import { loadV2Tool } from "./hosts"
+
+isolateEnvironment()
 
 type GenerateArgs = z.output<typeof openaiApiImagegen.schema>
 type EditArgs = z.output<typeof openaiApiImageedit.schema>
@@ -478,7 +481,70 @@ describe("OpenAI model lookup", () => {
   }
 
   const ask = (args: { model?: string; query?: string } = {}) =>
-    lookUpOpenAiModels("sk-images", args, signal, "gpt-image-2.6-sunburst")
+    lookUpOpenAiModels("sk-images", args, signal, "gpt-image-2.6-sunburst").then((result) => result.content)
+
+  test("shows tool limits for exact image IDs without inferring controls for other IDs", async () => {
+    stubModels()
+    const { models, toolNamed } = await loadV2Tool()
+    const provider = "openai-api"
+    for (const model of ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-1"]) {
+      const { output, text } = await models({ provider, model })
+      const info = output.providers[0]
+      expect(info.models.map((m) => m.id)).toEqual([model])
+      expect(info.guidance).toContain("not proof")
+      expect(text).toContain("output_compression")
+      expect(info.details?.map((d) => d.tool)).toEqual(["imagegen", "imageedit"])
+      for (const entry of info.details ?? []) {
+        expect(entry.example).toMatchObject({ provider, model })
+        expect(toolNamed(entry.tool).input.safeParse(entry.example).success).toBe(true)
+        expect("complexity" in entry.properties).toBe(model !== "gpt-image-1")
+        expect("frame_count" in entry.properties).toBe(entry.tool === "imagegen")
+        expect("mask" in entry.properties).toBe(entry.tool === "imageedit")
+        expect(entry.required).toEqual(expect.arrayContaining(["provider", "size", "prompt", "out"]))
+      }
+    }
+    const listImages = `call imagegen_models({ provider: "openai-api" }) without model or filters to list its image models`
+    const noOperations = "advertise no imagegen or imageedit operation"
+    const svgAuthor = "can be named as svg_model; the listing does not show that the model supports SVG authoring"
+    const detailsHint = "exact model for each tool's required fields"
+    const visible = await models({ provider, model: "gpt-4.1" })
+    const author = visible.output.providers[0]
+    expect(author.models).toMatchObject([{ id: "gpt-4.1", operations: [] }])
+    expect(author.details).toBeUndefined()
+    const search = await models({ provider, query: "gpt 4" })
+    for (const next of [visible.output.next, search.output.next]) {
+      expect(next).toContain(noOperations)
+      expect(next).toContain(svgAuthor)
+      expect(next).toContain(listImages)
+      expect(next).not.toContain("eligible")
+    }
+    expect(search.output.providers[0].models).toEqual(author.models)
+    const mixed = await models({ provider, query: "gpt" })
+    expect(mixed.output.providers[0].models.map((m) => m.operations.length > 0)).toContain(false)
+    expect(mixed.output.next).toContain(detailsHint)
+    expect(mixed.output.next).toContain(svgAuthor)
+    expect(mixed.output.next).not.toContain(listImages)
+    const unknown = await models({ provider, model: "unknown" })
+    expect(unknown.output.providers[0].models).toEqual([])
+    expect(unknown.output.next).toContain(`No model matched this lookup. To choose an image model, ${listImages}`)
+    expect(unknown.output.next).not.toContain("svg_model")
+    const unfiltered = (await models({ provider })).output.next
+    expect(unfiltered).toContain(detailsHint)
+    expect(unfiltered).not.toContain(noOperations)
+  })
+
+  test("does not offer the same unfiltered lookup when the key lists no image model", async () => {
+    stubModels({ data: listed.filter((model) => !model.id.includes("image")) })
+    const { models } = await loadV2Tool()
+
+    const { output } = await models({ provider: "openai-api" })
+
+    expect(output.providers[0].models).toEqual([])
+    expect(output.next).toContain(
+      "This provider listed no image model. Enable an image model or check the account's model access",
+    )
+    expect(output.next).not.toContain("without model or filters")
+  })
 
   test("sends one GET to the documented endpoint with only the key as a bearer token", async () => {
     const fetchMock = stubModels()
@@ -549,6 +615,11 @@ describe("OpenAI model lookup", () => {
     expect(text.split("\n").filter((line) => line.startsWith("- gpt-image-x"))).toHaveLength(200)
     expect(text).toContain("- ... and 5 more not shown; narrow the list with query.")
     expect(text).toContain("205 of 205 model IDs")
+    const { models } = await loadV2Tool({ backend: "openai-api" })
+    expect((await models({})).output.providers[0].models).toHaveLength(205)
+    const index = await models({ all: true })
+    expect(index.output.providers[0].models).toHaveLength(205)
+    expect(index.text).toContain("155 more. Narrow with provider and query")
   })
 
   test.each([

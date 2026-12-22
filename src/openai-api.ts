@@ -10,6 +10,7 @@ import {
   type GenerationToolSpec,
 } from "./imagegen"
 import { postImagesRequest } from "./images-request"
+import { toolDetail } from "./models"
 import { lookUpOpenAiModels, openaiModelsSchema } from "./openai-models"
 import {
   type ArgsSpec,
@@ -123,7 +124,7 @@ const compressionField = z
     `Optional output compression level, an integer ${COMPRESSION.min} to ${COMPRESSION.max} (percent), only with output_format jpeg or webp set explicitly. Omitted, nothing is sent and the API uses 100. It is separate from quality.`,
   )
 
-const MODEL = `Optional model name, sent to the API unchanged. Defaults to ${DEFAULT_MODEL}; ${MODELS_TOOL} lists the image models this key can use.`
+const MODEL = `Optional model name, sent to the API unchanged. Defaults to ${DEFAULT_MODEL}; ${MODELS_TOOL} lists image model IDs visible to this key.`
 const QUALITY = `Optional quality value, sent to the API unchanged. Defaults to ${DEFAULT_QUALITY}.`
 
 const generationArgs: ArgsSpec = {
@@ -243,7 +244,7 @@ const editSchema = strictArgs(
     ...editShape({
       ...editArgs,
       maxImages: MAX_REFERENCE_IMAGES,
-      imagesNote: "Each file must be PNG, JPEG or WebP.",
+      imagesNote: `Each file must be PNG, JPEG or WebP. Each encoded data URL, including a mask's, is limited to ${MAX_DATA_URL_LENGTH} characters.`,
     }),
     output_format: z
       .enum(EDIT_OUTPUT_FORMATS, {
@@ -261,7 +262,7 @@ const editSchema = strictArgs(
       .min(1)
       .nullish()
       .describe(
-        "Optional PNG mask for images[0], a local path or https URL like images: fully transparent pixels (alpha 0) mark the area to edit. It must be a PNG with an alpha channel and the same pixel dimensions as images[0], checked before the request. GPT Image masking is prompt-guided, not pixel-locked: other areas can still change.",
+        "Optional PNG mask for images[0], a local path or https URL like images: fully transparent pixels (alpha 0) mark the area to edit. It must be a PNG with an alpha channel and the same pixel dimensions as images[0] after EXIF orientation, checked before the request. GPT Image masking is prompt-guided, not pixel-locked: other areas can still change.",
       ),
   },
   EDIT_MOVED_ARGUMENTS,
@@ -310,14 +311,14 @@ async function post(url: string, { key }: KeyCredential, body: Record<string, un
 
 const KEY_SOURCE = `${openaiApiCredential.environmentVariable} in the OpenCode process environment, else the saved ${openaiApiCredential.provider} credential`
 const REQUIRES = `Requires an OpenAI Images API key: ${KEY_SOURCE}.`
-const DISCOVERY = `Call ${MODELS_TOOL} first.`
+const DISCOVERY = `Call ${MODELS_TOOL} first with provider "openai-api".`
 const KEY_DETAIL = `The key is ${KEY_SOURCE}.`
 const SIZE_IS_REQUESTED = "Size is a request, so check the returned dimensions when they matter."
 const NO_REPEAT = "Do not repeat a rejected call unchanged."
 const TRANSPARENT = "background transparent makes a cut-out with alpha (png or webp output only)"
 const COMPRESSION_CONTROL = `output_compression ${COMPRESSION.min} to ${COMPRESSION.max} for jpeg or webp`
 const COMPLEXITY_CONTROL = `complexity low, medium or high for ${COMPLEXITY_MODEL_NAMES} only (separate from quality, which is sent unchanged)`
-const EXACT_MODEL = `To use another model, check its exact ID with ${MODELS_TOOL} model set to that ID: a listed ID shows the key can use it, not which formats or controls it supports.`
+const EXACT_MODEL = `To use another model, check its exact ID with ${MODELS_TOOL} model set to that ID. A listing shows visibility only. OpenAI decides which requests it accepts.`
 
 export const openaiApiImagegen = {
   operation: "generate",
@@ -391,19 +392,32 @@ export const openaiApiImageedit = {
 export const openaiApiModels = defineLookupTool({
   name: MODELS_TOOL,
   description: [
-    `List the OpenAI image models this key can use now, from OpenAI's GET /v1/models, or check one exact model ID. Call it first, before choosing a model for ${IMAGEGEN_TOOL} or ${IMAGEEDIT_TOOL}.`,
+    `List image model IDs visible to this key from OpenAI's GET /v1/models, or check one exact model ID. Call it first, before choosing a model for ${IMAGEGEN_TOOL} or ${IMAGEEDIT_TOOL}.`,
     `${REQUIRES} Each call asks for permission and sends one GET request with the key; it generates nothing, and the answer is not cached or retried.`,
-    `Without arguments it lists the gpt-image-* and chatgpt-image-* IDs and marks the default, ${DEFAULT_MODEL}.`,
+    `With provider "openai-api" and no filters it lists the gpt-image-* and chatgpt-image-* IDs and marks the default, ${DEFAULT_MODEL}.`,
     `The API reports only each ID, creation date, owner and shutdown date: a listed model is not proof that it supports SVG, GIF, a size or any other feature, and both image tools still send any model ID unchanged.`,
   ].join(" "),
   schema: openaiModelsSchema,
   credential: openaiApiCredential,
-  lookup: ({ key }, args, signal) => lookUpOpenAiModels(key, args, signal, DEFAULT_MODEL),
+  async lookup({ key }, args, signal) {
+    const answer = await lookUpOpenAiModels(key, args, signal, DEFAULT_MODEL)
+    if (!args.model || !answer.models[0]?.operations.length) return answer
+    const example = { model: args.model, size: "1024x1024" }
+    const details = [toolDetail("generate", generateSchema, example), toolDetail("edit", editSchema, example)]
+    if (!COMPLEXITY_MODELS.includes(args.model)) {
+      for (const entry of details) delete entry.properties.complexity
+    }
+    return {
+      ...answer,
+      details,
+      content: `${answer.content}\n${GENERATION_ONLY} The following controls describe plugin inputs. OpenAI decides which requests it accepts.`,
+    }
+  },
 })
 
 export const openaiApiBackend = {
   id: "openai-api",
-  summary: "OpenAI Images API (pixel sizes, transparency, GIF/SVG, live models)",
+  summary: `OpenAI Images API (pixel sizes, transparency, GIF/SVG, live models), dedicated key, required size, default ${DEFAULT_MODEL}; GIF/SVG only on imagegen`,
   credential: openaiApiCredential,
   tools: [defineImageTool(openaiApiImagegen), defineImageTool(openaiApiImageedit), openaiApiModels],
 } satisfies Backend

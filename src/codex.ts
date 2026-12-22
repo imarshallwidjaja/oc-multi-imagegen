@@ -3,6 +3,7 @@ import type { CredentialSpec, OAuthCredential } from "./credential"
 import { RASTER_FORMATS } from "./image-format"
 import {
   defineImageTool,
+  defineInfoTool,
   describeEditTool,
   describeGenerationTool,
   type EditToolSpec,
@@ -10,6 +11,7 @@ import {
   RASTER_MEDIUM,
 } from "./imagegen"
 import { postImagesRequest } from "./images-request"
+import { toolDetail } from "./models"
 import {
   type ArgsSpec,
   editShape,
@@ -17,6 +19,7 @@ import {
   generationShape,
   IMAGEEDIT_TOOL,
   IMAGEGEN_TOOL,
+  MODELS_TOOL,
   strictArgs,
 } from "./schema"
 import type { Backend } from "./types"
@@ -83,8 +86,8 @@ const shared: ArgsSpec = {
       "Requested width x height preset; choose it by aspect ratio. The tool asks for it in the prompt and does not resize the result; the result reports the actual pixel dimensions.",
     ),
   outputFormats: OUTPUT_FORMATS,
-  model: `Optional model name, sent to the Codex backend unchanged; omitted, ${CODEX_REQUEST_DEFAULTS.model} is sent. Whether the backend applies it is unverified and can change, so the result text lists it as requested, not verified.`,
-  quality: `Optional quality value, sent to the Codex backend unchanged; omitted, ${CODEX_REQUEST_DEFAULTS.quality} is sent. Whether the backend applies it is unverified and can change, so the result text lists it as requested, not verified.`,
+  model: `Optional model name, sent unchanged to Codex. Defaults to ${CODEX_REQUEST_DEFAULTS.model}. The applied model is unverified.`,
+  quality: `Optional quality value, sent unchanged to Codex. Defaults to ${CODEX_REQUEST_DEFAULTS.quality}. The applied quality is unverified.`,
 }
 
 const generateSchema = strictArgs(IMAGEGEN_TOOL, generationShape(shared), GENERATION_MOVED_ARGUMENTS)
@@ -128,7 +131,7 @@ function resultNote(args: CodexArgs, report?: string) {
   return `Requested ${requested.join(" and ")}; the Codex response does not report which settings it applied, so they are unverified.`
 }
 
-const SUBJECT = "the ChatGPT Codex image backend"
+const SUBJECT = "ChatGPT Codex"
 const requires = (sent: string) => `Needs the OpenCode ChatGPT OAuth sign-in; ${sent} sent to ChatGPT.`
 const UNVERIFIED =
   "Model and quality are sent unchanged but unverified; the result separates requested from verified settings."
@@ -173,9 +176,36 @@ export const codexImageedit = {
   resultNote,
 } satisfies EditToolSpec<typeof editSchema, typeof codexCredential>
 
+const guidance = `Use provider "codex" with ChatGPT OAuth (Codex browser or device code). OAuth is provisional until an image call checks the sign-in. Codex has no authoritative model list. The default model ${CODEX_REQUEST_DEFAULTS.model} and quality ${CODEX_REQUEST_DEFAULTS.quality} are unverified requests.`
+const models = defineInfoTool({
+  name: MODELS_TOOL,
+  description: `Read local Codex defaults and limits before choosing a model for imagegen or imageedit. No account lookup or authoritative model list.`,
+  schema: strictArgs(MODELS_TOOL, {}),
+  answer: () => ({
+    defaultModel: CODEX_REQUEST_DEFAULTS.model,
+    guidance: `${guidance} Required size presets: ${SIZE_CHOICES}. Codex decides which reference formats it accepts.`,
+    models: [
+      {
+        id: CODEX_REQUEST_DEFAULTS.model,
+        operations: ["generate", "edit"],
+        purpose: "Raster generation and reference edits. Size goes in the prompt.",
+      },
+    ],
+    details: [
+      toolDetail("generate", generateSchema, { size: "1536x1024" }),
+      toolDetail("edit", editSchema, { size: "1536x1024" }),
+    ],
+    content: [
+      guidance,
+      `Pass size as a required argument. The plugin requests it through the prompt: ${SIZE_CHOICES}. Check returned dimensions.`,
+      `Use imagegen for text or imageedit for up to ${MAX_REFERENCE_IMAGES} reference images. Background: opaque (default) or transparent. No mask or output format controls.`,
+    ].join(" "),
+  }),
+})
+
 export const codexBackend = {
   id: "codex",
-  summary: "Codex (ChatGPT sign-in, 7 size presets)",
+  summary: `Codex (ChatGPT OAuth, required size preset via prompt, default ${CODEX_REQUEST_DEFAULTS.model}, model and quality unverified)`,
   credential: codexCredential,
-  tools: [defineImageTool(codexImagegen), defineImageTool(codexImageedit)],
+  tools: [defineImageTool(codexImagegen), defineImageTool(codexImageedit), models],
 } satisfies Backend

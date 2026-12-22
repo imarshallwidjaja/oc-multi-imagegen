@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import type { HostGenerateImageResult, HostImageModel } from "../../src/credential"
 import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, rejectionOf } from "./fixtures"
-import { loadV2Tool, type V2Options, v2Text } from "./hosts"
+import { loadV2Tool, type V2Options } from "./hosts"
 
 isolateEnvironment()
 const originalFetch = globalThis.fetch
@@ -186,7 +186,7 @@ describe("opencode imagegen", () => {
     [
       "size",
       { ...generateArgs, size: "1024x1024" },
-      "Unsupported argument: size. This backend takes no size: use aspect",
+      "Unsupported argument: size. This provider takes no size: use aspect",
     ],
     ["reference images", { ...generateArgs, images: ["ref.png"] }, "use imageedit"],
     ["a model without a provider", { ...generateArgs, model: "flux-2-pro" }, "has no provider"],
@@ -356,6 +356,7 @@ describe("opencode imageedit", () => {
   test("authorizes the backend, checks the catalog and grants the model before loading 16 references", async () => {
     const events: string[] = []
     const { calls, run } = await load({
+      backend: undefined,
       onPermission: (action) => events.push(action),
       imageModels: async () => {
         events.push("catalog")
@@ -370,7 +371,7 @@ describe("opencode imageedit", () => {
     const { signal } = new AbortController()
 
     const images = ["https://example.com/a.png", ...Array(15).fill("ref.png")]
-    await run({ ...editArgs, images }, signal, undefined, "imageedit")
+    await run({ ...editArgs, provider: "opencode", images }, signal, undefined, "imageedit")
 
     expect(events).toEqual(["imageedit", "catalog", "generate_image", "webfetch", "fetch"])
     expect(calls.assert[1]).toMatchObject({ resources: [FLUX_REF], save: [FLUX_REF] })
@@ -391,11 +392,12 @@ describe("opencode imageedit", () => {
     async (reference) => {
       const denial = new Error("model denied")
       const { calls, run } = await load({
+        backend: undefined,
         onPermission(action) {
           if (action === "generate_image") throw denial
         },
       })
-      const call = run({ ...editArgs, images: [reference] }, undefined, undefined, "imageedit")
+      const call = run({ ...editArgs, provider: "opencode", images: [reference] }, undefined, undefined, "imageedit")
       expect(await rejectionOf(call)).toBe(denial)
       expect(calls.assert.map(({ action }) => action)).toEqual(["imageedit", "generate_image"])
       expect(calls.modelList).toHaveLength(1)
@@ -456,13 +458,12 @@ describe("opencode imageedit", () => {
 describe("opencode imagegen_models", () => {
   const lookup = async (args: Record<string, unknown>, options: V2Options = {}, signal?: AbortSignal) => {
     const loaded = await load(options)
-    const result = (await loaded.run(args, signal, undefined, "imagegen_models")) as unknown as { content: string }
-    return { ...loaded, text: v2Text(result.content) }
+    return { ...loaded, ...(await loaded.models(args, signal)) }
   }
 
   test("lists the enabled image models with their variants and edit capability, after asking for permission", async () => {
     const { signal } = new AbortController()
-    const { calls, text } = await lookup({}, {}, signal)
+    const { calls, text } = await lookup({ provider: "opencode" }, { backend: undefined }, signal)
 
     expect(text.split("\n")).toEqual([
       "Enabled OpenCode image models (2 of 2). Pass providerID/modelID, or providerID/modelID#variant, as model:",
@@ -485,10 +486,30 @@ describe("opencode imagegen_models", () => {
   })
 
   test("checks one exact model reference", async () => {
-    expect((await lookup({ model: "openai/gpt-image-2" })).text).toBe("- openai/gpt-image-2 (GPT Image 2); edit: no")
+    const { text, output } = await lookup({ model: "openai/gpt-image-2" })
+    expect(text).toStartWith("- openai/gpt-image-2 (GPT Image 2); edit: no")
+    expect(output.providers[0].details?.map((d) => d.tool)).toEqual(["imagegen"])
     expect((await lookup({ model: "openai/gpt-image-old" })).text).toContain(
       "openai/gpt-image-old is not an enabled image model in OpenCode.",
     )
+  })
+
+  test("all and exact lookup expose only enabled image models, usable variants and tool examples", async () => {
+    const { models, toolNamed } = await load({ backend: undefined, integrations: { "openai-images": {} } })
+    const index = (await models({ all: true })).output.providers.find((p) => p.provider === "opencode")
+    expect(index?.models.map((m) => [m.id, m.operations, m.variants])).toEqual([
+      [FLUX_REF, ["generate", "edit"], ["hd", "fast"]],
+      ["openai/gpt-image-2", ["generate"], []],
+    ])
+    const { output, text } = await models({ provider: "opencode", model: FLUX_REF })
+    expect(text).toContain("resolution")
+    const details = output.providers[0].details
+    expect(details?.map((d) => d.tool)).toEqual(["imagegen", "imageedit"])
+    expect(details?.[1].properties.images).toMatchObject({ maxItems: 16 })
+    for (const entry of details ?? []) {
+      expect(entry.example).toMatchObject({ provider: "opencode", model: FLUX_REF })
+      expect(toolNamed(entry.tool).input.safeParse(entry.example).success).toBe(true)
+    }
   })
 
   test("says when no image model is connected", async () => {
@@ -519,8 +540,10 @@ describe("opencode backend load", () => {
   })
 
   test("other backends still load on such a host", async () => {
-    const { registered } = await loadV2Tool({ directory: dir, hostImageApi: false })
+    const { registered, run } = await loadV2Tool({ directory: dir, hostImageApi: false })
 
-    expect(registered.map((tool) => tool.name)).toEqual(["imagegen", "imageedit"])
+    expect(registered.map((tool) => tool.name)).toEqual(["imagegen", "imageedit", "imagegen_models"])
+    expect((await run({}, undefined, undefined, "imagegen_models")).content).toContain("opencode: unavailable")
+    await expect(run({ provider: "opencode", ...generateArgs })).rejects.toThrow("ctx.experimental.generate.image")
   })
 })
