@@ -4,9 +4,9 @@ import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { fileTypeFromBuffer } from "file-type"
 import { imageSize } from "image-size"
-import { loadCredential } from "../src/auth"
 import { nanoGptBackend } from "../src/nano-gpt"
-import type { ImageToolHost } from "../src/types"
+import { ImageBatchError } from "../src/output-image"
+import type { ImageToolHost, SavedOutput } from "../src/types"
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const describeBytes = (bytes: Uint8Array) => ({ bytes: bytes.length, sha256: hash(bytes) })
@@ -167,6 +167,18 @@ async function runLive(directory: string, preflight: boolean) {
     active.lastCompleted = boundary
     await persist()
   }
+  const recordOutputs = async (files: SavedOutput[]) => {
+    const outputs = []
+    for (const { out } of files) {
+      const bytes = await readFile(out)
+      const format = await fileTypeFromBuffer(bytes)
+      const { width, height } = imageSize(bytes)
+      outputs.push({ path: out, mime: format?.mime, width, height, ...describeBytes(bytes) })
+      console.log(`${active.name}: saved ${out}`)
+    }
+    active.output = outputs[0]
+    if (outputs.length > 1) active.outputs = outputs
+  }
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (init?.method !== "POST") {
       // A download of a URL the provider returned. The preflight's synthetic answer never names one.
@@ -232,15 +244,13 @@ async function runLive(directory: string, preflight: boolean) {
         resolveDirectory: async () => directory,
         resolveCredential: async () => {
           if (!authorized) throw new Error("Permission must precede credential resolution")
-          const credential = preflight
-            ? { type: "key" as const, key: "synthetic-preflight-key" }
-            : await loadCredential(nanoGptBackend.credential)
-          if (!credential) {
+          const key = preflight ? "synthetic-preflight-key" : process.env[nanoGptBackend.credential.environmentVariable]
+          if (!key) {
             active.failure = "missing-credential"
             throw new Error("Missing NanoGPT credential")
           }
           await reached("credential-resolved")
-          return credential
+          return { type: "key", key }
         },
       }
       const tool = nanoGptBackend.tools.find((tool) => tool.name === toolName)
@@ -254,22 +264,13 @@ async function runLive(directory: string, preflight: boolean) {
           },
           host,
         )
-        const bytes = await readFile(result.savedPath)
-        const format = await fileTypeFromBuffer(bytes)
-        const dimensions = imageSize(bytes)
-        active.output = {
-          path: result.savedPath,
-          mime: format?.mime,
-          width: dimensions.width,
-          height: dimensions.height,
-          ...describeBytes(bytes),
-        }
+        await recordOutputs(result.outputs)
         active.status = "saved; visual review required"
         await reached("output-saved")
-        console.log(`${name}: saved ${result.savedPath}`)
-      } catch {
+      } catch (error) {
         active.status = "failed"
         active.failure ??= "error"
+        if (error instanceof ImageBatchError) await recordOutputs(error.outputs)
         await persist()
         console.error(`${name}: failed after ${active.lastCompleted} (${active.failure}); evidence: ${reportPath}`)
         return false
@@ -285,7 +286,9 @@ async function runLive(directory: string, preflight: boolean) {
 if (import.meta.main) {
   const [mode, directory] = process.argv.slice(2)
   if (!["--live", "--preflight"].includes(mode) || !directory || !path.isAbsolute(directory)) {
-    console.error("Usage: bun run scripts/nanogpt-live.ts --live|--preflight /absolute/new-evidence-directory")
+    console.error(
+      "Usage: bun --no-env-file run scripts/nanogpt-live.ts --live|--preflight /absolute/new-evidence-directory",
+    )
     process.exitCode = 2
   } else {
     // The preflight's designed stop is a failure, so it exits 1 like any stopped run; its last line names the case,

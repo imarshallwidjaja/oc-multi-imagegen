@@ -13,6 +13,7 @@ import {
   nanoModelsTool,
   referenceRules,
 } from "./nano-gpt-models"
+import { decodeImage, type ProviderImages, providerReport } from "./provider-images"
 import { IMAGEEDIT_TOOL, IMAGEGEN_TOOL, type Operation } from "./schema"
 import type { Backend } from "./types"
 
@@ -50,12 +51,13 @@ const label = ({ operation, model }: Call) =>
 // reason. Any other failure is reported by stage alone: the runtime's message can contain the request URL, which for
 // a download is a credential, and its code or name is runtime text that can spell the key. Neither the error's cause
 // nor the provider's download host is reported, for the same reason.
-async function networkStep<T>(call: Call, signal: AbortSignal, stage: string, step: () => Promise<T>): Promise<T> {
+async function networkStep<T>(signal: AbortSignal, failure: string, step: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted()
   try {
     return await step()
   } catch {
     signal.throwIfAborted()
-    throw new Error(`${label(call)} failed while ${stage}. ${NOTHING_SAVED} Do not repeat the call unchanged.`)
+    throw new Error(failure)
   }
 }
 
@@ -98,8 +100,6 @@ function describeFailure(call: Call, status: number, text: string, key: string):
   return `${label(call)} request failed: HTTP ${status}${code ? ` ${code}` : ""}${message ? `: ${message}` : ""}.${hint}`
 }
 
-type ImagePayload = { inline: Uint8Array } | { url: string }
-
 // Fields that name a pending job rather than an image.
 const JOB_FIELDS = [
   "runId",
@@ -114,10 +114,13 @@ const JOB_FIELDS = [
   "statusUrl",
 ]
 
-// The body is untrusted JSON. Exactly one image is expected, inline as `b64_json` or as a `url`.
-function readImagePayload(call: Call, body: unknown, key: string): ImagePayload {
+function readImages(call: Call, body: unknown, key: string, signal: AbortSignal): ProviderImages {
+  // Warnings explain a missing image too, such as moderation, so they accompany a refusal.
+  const report = isRecord(body) ? providerReport(body, body.warnings, key) : ""
   const fail = (reason: string) =>
-    new Error(`${label(call)} returned a response this plugin cannot use: ${reason} ${NOTHING_SAVED}`)
+    new Error(
+      `${label(call)} returned a response this plugin cannot use: ${reason} ${NOTHING_SAVED}${report ? ` ${report}` : ""}`,
+    )
   if (!isRecord(body)) throw fail("the body is not a JSON object.")
   const data = body.data
   if (!Array.isArray(data) || data.length === 0) {
@@ -129,26 +132,24 @@ function readImagePayload(call: Call, body: unknown, key: string): ImagePayload 
     }
     throw fail("data holds no image.")
   }
-  if (data.length > 1) {
-    throw fail(`data holds ${data.length} images but one was requested, and the plugin saves exactly one file.`)
+  return {
+    images: data.map((entry, index) => () => loadImage(call, entry, index, signal)),
+    report,
   }
-  const entry: unknown = data[0]
-  if (!isRecord(entry)) throw fail("data[0] is not an object.")
+}
+
+function loadImage(call: Call, entry: unknown, index: number, signal: AbortSignal) {
+  const issue = `${label(call)} returned a response this plugin cannot use: data[${index}]`
+  if (!isRecord(entry)) throw new Error(`${issue} is not an object.`)
   const inline = entry.b64_json
   const url = entry.url
   const hasInline = inline !== undefined && inline !== null
   const hasUrl = url !== undefined && url !== null
-  if (hasInline && hasUrl) throw fail("data[0] has both b64_json and url.")
-  // Only a non-empty string is base64 text: Buffer.from also accepts arrays and serialized Buffer objects.
-  if (hasInline) {
-    if (typeof inline !== "string" || inline === "") throw fail("data[0].b64_json is not a non-empty string.")
-    return { inline: Buffer.from(inline, "base64") }
-  }
-  if (hasUrl) {
-    if (typeof url !== "string" || url === "") throw fail("data[0].url is not a non-empty string.")
-    return { url }
-  }
-  throw fail("data[0] has neither b64_json nor url.")
+  if (hasInline && hasUrl) throw new Error(`${issue} has both b64_json and url.`)
+  if (hasInline) return decodeImage(inline, `${issue}.b64_json is not a non-empty string.`)
+  if (!hasUrl) throw new Error(`${issue} has neither b64_json nor url.`)
+  if (typeof url !== "string" || url === "") throw new Error(`${issue}.url is not a non-empty string.`)
+  return downloadImage(call, url, signal)
 }
 
 function describeRefusal(refusal: BodyRefusal): string {
@@ -170,18 +171,16 @@ function describeRefusal(refusal: BodyRefusal): string {
 async function downloadImage(call: Call, raw: string, signal: AbortSignal): Promise<Uint8Array> {
   const checked = validateHttpsUrl(raw)
   if (!checked.ok) {
-    throw new Error(
-      `${label(call)} returned an image URL that the plugin will not download: ${checked.reason} ${NOTHING_SAVED}`,
-    )
+    throw new Error(`${label(call)} returned an image URL that the plugin will not download: ${checked.reason}`)
   }
-  const fail = (reason: string) => new Error(`${label(call)} image download failed: ${reason} ${NOTHING_SAVED}`)
-  const res = await networkStep(call, signal, "downloading the image", () =>
+  const fail = (reason: string) => new Error(`${label(call)} image download failed: ${reason}`)
+  const res = await networkStep(signal, `${label(call)} failed while downloading the image.`, () =>
     fetch(checked.url, { method: "GET", redirect: "manual", signal }),
   )
   if (res.status >= 300 && res.status < 400)
     throw fail(`it answered with a redirect (HTTP ${res.status}), which is refused.`)
   if (!res.ok) throw fail(`HTTP ${res.status}.`)
-  const body = await networkStep(call, signal, "reading the image download", () =>
+  const body = await networkStep(signal, `${label(call)} failed while reading the image download.`, () =>
     readBoundedResponseBody(res, MAX_DOWNLOAD_BYTES),
   )
   if (!body.ok) throw fail(describeRefusal(body.refusal))
@@ -192,14 +191,14 @@ async function downloadImage(call: Call, raw: string, signal: AbortSignal): Prom
 // its own model IDs and adds its references, which arrive separately.
 type NanoArgs = Omit<z.output<typeof generateSchema>, "model" | "out"> & { model: string }
 
-// Sends one request and returns the image bytes. Nothing is retried and no other model is tried.
+// Sends one request. Nothing is retried and no other model is tried.
 async function requestImage(
   operation: Operation,
   { key }: KeyCredential,
   args: NanoArgs,
   referenceDataUrls: string[],
   signal: AbortSignal,
-): Promise<Uint8Array> {
+): Promise<ProviderImages> {
   const model = requireModel(operation, args.model)
   const call = { operation, model }
   const body = JSON.stringify({
@@ -209,7 +208,9 @@ async function requestImage(
     ...controlFields(model, args),
     ...(operation === "edit" ? { input_references: referenceDataUrls } : {}),
   })
-  const res = await networkStep(call, signal, "sending the request", () =>
+  const failure = (stage: string) =>
+    `${label(call)} failed while ${stage}. ${NOTHING_SAVED} Do not repeat the call unchanged.`
+  const res = await networkStep(signal, failure("sending the request"), () =>
     fetch(IMAGES_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
@@ -217,7 +218,8 @@ async function requestImage(
       signal,
     }),
   )
-  const text = await networkStep(call, signal, "reading the response", () => res.text())
+  const text = await networkStep(signal, failure("reading the response"), () => res.text())
+  signal.throwIfAborted()
   if (!res.ok) throw new Error(describeFailure(call, res.status, text, key))
   let parsed: unknown
   try {
@@ -225,14 +227,11 @@ async function requestImage(
   } catch {
     throw new Error(`${label(call)} returned a response that is not JSON. ${NOTHING_SAVED}`)
   }
-  const payload = readImagePayload(call, parsed, key)
-  return "inline" in payload ? payload.inline : downloadImage(call, payload.url, signal)
+  return readImages(call, parsed, key, signal)
 }
 
 const requires = (sent: string) => `Needs a NanoGPT API key; ${sent} sent to NanoGPT, which bills the account.`
 const KEY_DETAIL = `The key is ${nanoGptCredential.environmentVariable} in the OpenCode process environment, else the saved ${nanoGptCredential.provider} credential.`
-
-const SAVE_FAILURE_NOTE = `The image was not saved. ${CHARGE_NOTE}`
 
 export const nanoGptImagegen = {
   operation: "generate",
@@ -241,7 +240,7 @@ export const nanoGptImagegen = {
   credential: nanoGptCredential,
   outputFormats: NANO_OUTPUT_FORMATS,
   request: (credential, args, signal) => requestImage("generate", credential, args, [], signal),
-  saveFailureNote: SAVE_FAILURE_NOTE,
+  saveFailureNote: CHARGE_NOTE,
 } satisfies GenerationToolSpec<typeof generateSchema, typeof nanoGptCredential>
 
 export const nanoGptImageedit = {
@@ -252,7 +251,7 @@ export const nanoGptImageedit = {
   outputFormats: NANO_OUTPUT_FORMATS,
   referenceRules: (args) => referenceRules(requireModel("edit", args.model)),
   request: (credential, args, references, signal) => requestImage("edit", credential, args, references, signal),
-  saveFailureNote: SAVE_FAILURE_NOTE,
+  saveFailureNote: CHARGE_NOTE,
 } satisfies EditToolSpec<typeof editSchema, typeof nanoGptCredential>
 
 export const nanoGptBackend = {

@@ -7,22 +7,35 @@ Every backend registers the same two image tools with the same roles:
 - `imagegen` creates a new image from a text prompt. It takes no reference images.
 - `imageedit` changes, restyles or combines existing images. It requires a nonempty `images` list of local paths or HTTPS URLs.
 
-Choose the tool by what the call starts from, not by backend. Each result reports the path it was actually saved to; pass that `out` path to the next `imageedit` call. The backend decides each tool's controls, defaults and limits, described below. Where it offers `imagegen_models`, an agent uses it to choose a model: the OpenAI Images API lists the key's models live, NanoGPT describes its curated models from a table in the plugin, and the `opencode` backend lists the enabled image models of OpenCode 2's connected providers. Codex offers no model discovery.
+Choose the tool by what the call starts from, not by backend. Each result reports the path it was actually saved to; pass that `out` path to the next `imageedit` call. The backend decides each tool's controls, defaults and limits, described below. Where it offers `imagegen_models`, an agent uses it to choose a model: the OpenAI Images API lists the key's models live, NanoGPT describes its curated models from a table in the plugin, and the `opencode` backend lists the enabled image models of OpenCode's connected providers. Codex offers no model discovery.
 
 Each image tool rejects an argument it doesn't define before permission is requested, rather than dropping it. An `images` argument passed to `imagegen`, even an empty or `null` one, fails with a message that points to `imageedit`, so a call that names references never generates an image without them.
 
 Every image tool also takes an optional `preview` boolean; see [inline preview](#inline-preview).
 
-## OpenCode 2 tool paths
+## Tool paths
 
-OpenCode 1 registers `imagegen`, `imageedit` and, where the backend has one, `imagegen_models` as ordinary tools. OpenCode 2 registers them for Code Mode in a described `image` namespace:
+The plugin registers `imagegen`, `imageedit` and, where the backend has one, `imagegen_models` for Code Mode in a described `image` namespace:
 
 | Backends in the load | Code Mode paths inside `execute` | Direct tool names when `execute` is denied |
 | --- | --- | --- |
 | One | `tools.image.imagegen`, `tools.image.imageedit`, `tools.image.imagegen_models` | `image_imagegen`, `image_imageedit`, `image_imagegen_models` |
 | Several | One sub-namespace per backend, with `-` in the ID written as `_`: `tools.image.codex.*`, `tools.image.openai_api.*`, `tools.image.nano_gpt.*`, `tools.image.opencode.*` | `image_openai_api_imagegen` and so on |
 
-The permission actions and resources don't change with the path; see [permissions](permissions.md#opencode-2).
+The permission actions and resources don't change with the path; see [permissions](permissions.md#rules).
+
+## Built-in image generation
+
+OpenCode 2.6.6 has its own experimental `generate_image` tool, which appears while a connected provider has an image model. It and this plugin's tools behave differently:
+
+| | OpenCode `generate_image` | This plugin's `imagegen` and `imageedit` |
+| --- | --- | --- |
+| Completion | Runs in the background and notifies the session with the saved path later | The call waits until every returned image is saved, then returns the paths |
+| Existing file at the save path | Can be overwritten | Never overwritten: the plugin uses a `-vN` suffix instead |
+| Providers | Image models of connected providers | Codex, the OpenAI Images API, NanoGPT, or connected providers through the `opencode` backend |
+| Permission | `generate_image` on the model reference | The tool name on the backend ID; the `opencode` backend also needs `generate_image` |
+
+Use the plugin's tools when the agent must inspect or edit the result in the same turn, or when an existing file must stay intact. The `opencode` backend's [permission rules](permissions.md#opencode-backend-and-generate_image) cover the shared `generate_image` permission.
 
 ## Moving reference edits to imageedit
 
@@ -50,9 +63,11 @@ There is no alias. A permission configuration that allows only `imagegen` also n
 | `output_format` | Both, OpenAI Images API only | `png` (default), `jpeg` or `webp`; `imagegen` also takes `gif` and `svg`. See [OpenAI output formats](#openai-output-formats). |
 | `frame_count`, `frame_duration_ms` | `imagegen`, OpenAI Images API only | With `output_format: "gif"`. |
 | `svg_model` | `imagegen`, OpenAI Images API only | With `output_format: "svg"`. |
+| `complexity` | Both, OpenAI Images API only | Optional `low`, `medium` or `high`. Accepted only with model `gpt-image-2.6-sunburst` (the default) or `gpt-image-2.6-flare`, and sent only when set. |
+| `output_compression` | Both, OpenAI Images API only | Optional whole number from 0 to 100. Accepted only with `output_format` `jpeg` or `webp`, and sent only when set. |
 | `preview` | Both | Optional boolean, defaults to `false`. See [inline preview](#inline-preview). |
 
-There is no image-count argument, and Codex has no output-format argument. Each call saves one native image file: PNG, JPEG or WebP, or from the OpenAI Images API's `imagegen` also GIF or SVG. Unknown arguments, including `n`, are rejected with the list the tool accepts.
+There is no image-count argument, and Codex has no output-format argument. Each call asks for one image and saves every valid image the provider returns as a native file: PNG, JPEG or WebP, or from the OpenAI Images API's `imagegen` also GIF or SVG (see [output files](#output-files)). Unknown arguments, including `n`, are rejected with the list the tool accepts. A `complexity` with another model, or an `output_compression` with another format, is rejected before permission is requested.
 
 ## OpenAI output formats
 
@@ -103,7 +118,7 @@ NanoGPT takes `resolution` and, where the model lists it, `aspect_ratio`, rather
 
 ### OpenCode aspect and resolution
 
-The `opencode` backend takes an optional `aspect`, a `WIDTH:HEIGHT` ratio of positive numbers such as `16:9`, and an optional `resolution` such as `1K`, `2K` or `4K`, rather than `size`, which is refused with a hint to use `aspect` and `resolution`. Both are requests passed to the model's provider and are omitted when unset. OpenCode doesn't report which values the provider applied, so the result reports the saved file's pixel dimensions, which are the only verified size.
+The `opencode` backend takes an optional `aspect`, a `WIDTH:HEIGHT` ratio of positive numbers such as `16:9`, and an optional `resolution` such as `1K`, `2K` or `4K`, rather than `size`, which is refused with a hint to use `aspect` and `resolution`. Both are requests passed to the model's provider and are omitted when unset. The result reports the saved file's measured pixel dimensions, which are the only verified size. When the provider reports settings or warnings through OpenCode, the result lists a bounded selection of them separately; see [provider-reported settings and warnings](#provider-reported-settings-and-warnings).
 
 ## Reference images
 
@@ -118,7 +133,7 @@ An edit generates a new image guided by the prompt and references. It doesn't gu
 | Codex | Up to five files detected as images. The plugin applies no type or size rule of its own beyond the URL download limit; the endpoint decides what it accepts. |
 | OpenAI API | Up to 16 PNG, JPEG or WebP files. Each encoded data URL must be at most 20,971,520 characters. |
 | NanoGPT | PNG, JPEG or WebP files. Counts depend on the model; the route limit is 31,457,280 bytes per file, with Seedream and Qwen Image 3 Pro restricted to 10,485,760 bytes. |
-| OpenCode | Up to eight PNG, JPEG, WebP or GIF files, each at most 20 MiB. |
+| OpenCode | Up to 16 PNG, JPEG, WebP or GIF files, each at most 20 MiB. |
 
 FLUX's provider additionally documents references of at least 256 pixels per side and at most 16 megapixels, with downscaling above four megapixels. The plugin doesn't check those pixel constraints locally. OpenAI references are sent as `images[].image_url` data URLs; NanoGPT uses `input_references` and doesn't mix legacy image aliases.
 
@@ -166,30 +181,53 @@ The extension follows the detected bytes: `.png`, `.jpg`, `.webp`, `.gif` or `.s
 
 The plugin creates the output file exclusively, so it never writes into an existing file or follows a symbolic link at the output path. If the format-adjusted target exists, including as a link or as a file a concurrent call created first, it is kept and the first free `-v2`, `-v3`, up to `-v999` suffix is used before the extension; when all of them are taken, the call fails. If writing fails after the file was created, the plugin tries to remove that file; when the removal also fails, the error names the path, where a partial file may remain. This relies on the file system honouring exclusive creation. A reader can see a partly written file while the write is in progress, and a crash during the write can leave one behind.
 
-Both hosts return `{ out, versioned }` metadata. OpenCode 2 also returns the structured output `{ out, versioned, message }`, where `message` is the full report text, so a Code Mode caller receives the report alongside the path and the collision flag. `out` is the actual absolute saved path: use it for reads and as the next `imageedit` call's `images` input, rather than assuming the requested path was used. An SVG can't be a reference image on any backend, because the plugin doesn't detect it as an image. The OpenAI Images API and NanoGPT refuse a GIF reference before sending anything. The `opencode` backend accepts GIF references of at most 20 MiB. Codex sends any file detected as an image, including a GIF; whether its edits endpoint accepts a GIF hasn't been established. `versioned` is true only for a collision suffix, not an extension adjustment alone. The message reports the actual format and size (pixels, GIF frame size or SVG vector geometry) and explains extension adjustment and collision versioning separately.
+### Several returned images
 
-Relative `out` and reference paths follow the calling session's directory. On OpenCode 2 that can differ from the directory that loaded the plugin. Absolute paths are accepted, including outside the project; see [file access](permissions.md#file-access).
+Every backend asks the provider for one image. When a provider returns more than one, the plugin checks and saves every image it returns, in order:
+
+- The first image saved successfully gets the requested path, adjusted to its format as described above.
+- Each further image gets `-1`, `-2` and so on after the file name's stem, before the extension. For example, a second and third image for `scene.png` are saved as `scene-1.png` and `scene-2.png`, each with the extension of its own detected format.
+- The numbers count successful saves only, so a failed image leaves no gap. If the second of three images fails, the third is saved as `scene-1.png`.
+- When one of those names is taken, it gets the same `-vN` collision suffix as a single image.
+
+If any returned image fails its checks or can't be saved, the plugin still tries the remaining images, then the call fails and nothing is returned as a success. The error lists the paths of the images saved, which are kept, and the error for each failed image by its position in the response, such as `Image 2: ...`. If the call is cancelled while saving, the plugin stops before the next image, keeps the files already saved and lists them in the error with the cancellation reason. The plugin doesn't retry the request or the save.
+
+### Provider-reported settings and warnings
+
+On every backend, the result message can add what the provider's response reports about the request. The plugin copies only a bounded selection:
+
+- **Settings:** `size`, `quality`, `background` and output format, shown as `Provider reported: ...`, and only when the value has a known form, such as `1024x1024`, `high`, `transparent` or `png`. No other field of the response is copied.
+- **Warnings:** up to four, each shown as `Provider warning: "..."`. A warning longer than 160 characters, with characters other than letters, digits, spaces and basic punctuation, or with text that looks like a credential or token is replaced by `Provider warning omitted.` Warnings after the fourth are only counted.
+
+On all four backends, a response without images still reports its filtered warnings in the error. Reported settings are the provider's statement; the plugin verifies only the saved file's measured format and size.
+
+### Result shape
+
+The tool returns the structured output `{ out, versioned, message }` and `{ out, versioned }` metadata. `message` is the full report text, so a Code Mode caller receives the report alongside the path and the collision flag. When more than one image was saved, the structured output also has `outputs`: a list of `{ out, versioned }` for every saved image, starting with the first. The metadata has no `outputs` list. `out`, `versioned`, the metadata and the preview always describe the first saved image, and `message` reports every saved file.
+
+`out` is the actual absolute saved path: use it for reads and as the next `imageedit` call's `images` input, rather than assuming the requested path was used. An SVG can't be a reference image on any backend, because the plugin doesn't detect it as an image. The OpenAI Images API and NanoGPT refuse a GIF reference before sending anything. The `opencode` backend accepts GIF references of at most 20 MiB. Codex sends any file detected as an image, including a GIF; whether its edits endpoint accepts a GIF hasn't been established. `versioned` is true only for a collision suffix, not an extension adjustment alone. The message reports the actual format and size (pixels, GIF frame size or SVG vector geometry) and explains extension adjustment and collision versioning separately.
+
+Relative `out` and reference paths follow the calling session's directory, which can differ from the directory that loaded the plugin. Absolute paths are accepted, including outside the project; see [file access](permissions.md#file-access). Paths refer to the file system of the OpenCode server process.
 
 ## Inline preview
 
 Every image tool takes an optional `preview` boolean, which defaults to `false`. It changes how the result is returned, never what is sent to the provider. Leave it `false` for batches.
 
-- **OpenCode 2:** with `preview: true`, a saved PNG, JPEG or WebP of at most 3,670,016 bytes (3.5 MiB) is attached to the tool response as an inline image, in direct calls and in Code Mode. The `{ out, versioned, message }` output and the `{ out, versioned }` metadata stay the same. A larger image, a GIF or an SVG gets no attachment; the message says why and names the saved path.
-- **OpenCode 1:** tool results carry text only, so `preview: true` attaches nothing. For a PNG, JPEG or WebP of at most 3,670,016 bytes, the message ends with a note that inline preview is supported only on OpenCode 2. For a larger image, a GIF or an SVG, the message gives the same omission reason as on OpenCode 2.
+With `preview: true`, the first saved image is attached to the tool response as an inline image, in direct calls and in Code Mode, when it is a PNG, JPEG or WebP of at most 3,670,016 bytes (3.5 MiB). Further images in `outputs` are never attached. The output and metadata stay the same. A larger image, a GIF or an SVG gets no attachment; the message says why and names the saved path.
 
 ## OpenCode inputs
 
 - `imagegen`: required `prompt`, `out` and `model`; optional `aspect`, `resolution` and `preview`.
-- `imageedit`: the same, with a required list of 1 to 8 `images`.
+- `imageedit`: the same, with a required list of 1 to 16 `images`, each at most 20 MiB.
 - `imagegen_models`: no arguments, a `query`, or an exact `model`, which can't be combined with `query`.
 
-`model` is `providerID/modelID` or `providerID/modelID#variant`, as listed by `imagegen_models`. [OpenCode connected models](backends.md#opencode-connected-models) covers the catalog checks and the host's retries.
+`model` is `providerID/modelID` or `providerID/modelID#variant`, as listed by `imagegen_models`. A `model` that contains `*`, `?` or a backslash is refused. `imagegen` and `imageedit` need OpenCode's `generate_image` permission on that exact value as well as their own; see [OpenCode backend and generate_image](permissions.md#opencode-backend-and-generate_image). [OpenCode connected models](backends.md#opencode-connected-models) covers the catalog checks and the host's retries.
 
 ## NanoGPT inputs
 
 - `imagegen`: required `model`, `prompt`, `out`; optional controls supported by that model, and `preview`.
 - `imageedit`: the same, with a required nonempty `images` list.
-- `imagegen_models`: list filters `operation`, `family`, `query`, or an exact `model` for detailed controls, limits and input schemas. An exact model can't be combined with list filters. Lists group operation entries by tool and distinguish entries from distinct IDs. For a same-ID generation/edit model, one JSON object keyed by `imagegen` and `imageedit` holds both full argument schemas; a single-operation ID keeps the single-schema shape.
+- `imagegen_models`: list filters `operation`, `family`, `query`, or an exact `model` for detailed controls, limits and input schemas. An exact model can be combined with `operation` to describe only that operation, but not with the other list filters. Lists group operation entries by tool and distinguish entries from distinct IDs. For a same-ID generation/edit model, one JSON object keyed by `imagegen` and `imageedit` holds both full argument schemas; a single-operation ID keeps the single-schema shape.
 
 Qwen Image 3 Pro, Seedream's base ID, WAN 2.7 Image Pro and Muse use the same exact model ID for both tools. `imagegen` accepts text only; `imageedit` requires references even when its ID contains `text-to-image`. Seedream's additional `/edit` route is accepted only by `imageedit`. No suffix is synthesized or removed.
 
@@ -199,7 +237,7 @@ Every call asks for one image. Where the model's documented controls permit it, 
 
 ## NanoGPT responses and errors
 
-The plugin accepts exactly one `data` item with either inline `b64_json` or a download `url`. It refuses missing images, multiple images, both fields, pending jobs or a non-JSON body, and reports that nothing was saved and generation may already have been charged. It doesn't poll jobs, convert output formats or discard extra images to save only the first.
+The plugin accepts one or more `data` items, each with either inline `b64_json` or a download `url`, and saves every item as described under [several returned images](#several-returned-images). It refuses a response with no images, a pending job or a non-JSON body. Nothing is saved, and the error says generation may already have been charged. An item with both fields or neither counts as a failed image. When the response also holds valid items, they are saved and kept as described under [several returned images](#several-returned-images): the call fails, and the error lists the saved paths and the error for each failed item by its position. The plugin doesn't retry. It doesn't poll jobs, convert output formats or discard extra images.
 
 A download URL must use HTTPS without embedded credentials. IP literals, `localhost` and `.localhost` names, including trailing-dot variants, are refused. Public hostnames aren't checked for private-address DNS resolution. Downloads carry no API key, follow no redirects, use the call's cancellation signal and are limited to 64 MiB. An uncompressed download must match a valid declared `Content-Length`; compressed responses can have an encoded length different from their decoded body.
 
@@ -207,10 +245,10 @@ Provider HTTP errors include the tool, model, status, bounded error code and mes
 
 ## Validation, permissions and cancellation
 
-Arguments are validated before permission, on every backend and for both image tools. Permission is requested for the invoked tool's name before credentials, references or the provider are touched. Reference URLs then ask for `webfetch` permission before each download. Invalid reference files and masks fail before the quota-consuming request.
+Arguments are validated before permission, on every backend and for both image tools. Permission is requested for the invoked tool's name before credentials, references or the provider are touched. On the `opencode` backend, `imagegen` and `imageedit` then ask for `generate_image` on the exact model reference, also before any reference is read. Reference URLs then ask for `webfetch` permission before each download. Invalid reference files and masks fail before the quota-consuming request.
 
 The `imagegen_models` lookups of the OpenAI Images API and the `opencode` backend follow the same order without a session directory or files: arguments, then permission, then the credential, then one model-list request.
 
-Stopping a call forwards cancellation to the provider request and to reference downloads. A result arriving after cancellation isn't saved or returned. Failures and cancellations propagate rather than returning success, and the plugin never retries or selects another backend or model. On the `opencode` backend, OpenCode's own image generation can retry eligible provider errors; see [OpenCode connected models](backends.md#opencode-connected-models).
+Stopping a call forwards cancellation to the provider request and to reference downloads. A result arriving after cancellation isn't saved or returned. Cancellation while saving several images keeps the files already saved and lists them in the error. Failures and cancellations propagate rather than returning success, and the plugin never retries or selects another backend or model. On the `opencode` backend, OpenCode's own image generation can retry eligible provider errors; see [OpenCode connected models](backends.md#opencode-connected-models).
 
 Provider access, account quota, balance, key scope and model availability are enforced by the selected service, not probed at startup. On the OpenAI Images API, `imagegen_models` shows which models the key lists, not which features they support. Check a returned error before deciding whether to correct an input or ask the operator for a decision.

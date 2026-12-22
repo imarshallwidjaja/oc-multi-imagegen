@@ -95,6 +95,34 @@ function sizeField(note = "") {
     )
 }
 
+// Complexity sets how much the model plans before rendering. The guide documents low, medium and high for Sunburst and
+// Flare only, with high used when it is omitted; other models are refused rather than sent a field they may not take.
+// https://developers.openai.com/api/docs/guides/image-generation#set-image-complexity
+const COMPLEXITY_LEVELS = ["low", "medium", "high"] as const
+const COMPLEXITY_MODELS: readonly string[] = [DEFAULT_MODEL, "gpt-image-2.6-flare"]
+const COMPLEXITY_MODEL_NAMES = `${COMPLEXITY_MODELS[0]} (the default) or ${COMPLEXITY_MODELS[1]}`
+
+// output_compression is documented as 0 to 100 percent for jpeg and webp output only, defaulting to 100.
+const COMPRESSION = { min: 0, max: 100 }
+const COMPRESSED_FORMATS: readonly OutputFormat[] = ["jpeg", "webp"]
+
+const complexityField = z
+  .enum(COMPLEXITY_LEVELS)
+  .nullish()
+  .describe(
+    `Optional complexity, how much the model plans before rendering: low, medium or high, only with model ${COMPLEXITY_MODEL_NAMES}. Omitted, nothing is sent and the API uses high. Lower can suit focused edits such as changing a background or a sign; higher can help with dense text and complex layouts but adds latency and can introduce unwanted changes. It is separate from quality and has no separate fee.`,
+  )
+
+const compressionField = z
+  .number()
+  .int()
+  .min(COMPRESSION.min)
+  .max(COMPRESSION.max)
+  .nullish()
+  .describe(
+    `Optional output compression level, an integer ${COMPRESSION.min} to ${COMPRESSION.max} (percent), only with output_format jpeg or webp set explicitly. Omitted, nothing is sent and the API uses 100. It is separate from quality.`,
+  )
+
 const MODEL = `Optional model name, sent to the API unchanged. Defaults to ${DEFAULT_MODEL}; ${MODELS_TOOL} lists the image models this key can use.`
 const QUALITY = `Optional quality value, sent to the API unchanged. Defaults to ${DEFAULT_QUALITY}.`
 
@@ -122,9 +150,30 @@ const issuer =
   (path, message) =>
     ctx.addIssue({ code: "custom", path: [path], message })
 
-function checkBackground(args: { background?: string | null }, format: OutputFormat, issue: Issue) {
+type SharedControls = {
+  background?: string | null
+  model?: string | null
+  complexity?: string | null
+  output_compression?: number | null
+}
+
+// The controls both tools take that depend on the output format or the model, checked before any request.
+function checkSharedControls(args: SharedControls, format: OutputFormat, issue: Issue) {
   if (args.background === "transparent" && !TRANSPARENT_FORMATS.includes(format)) {
     issue("background", `A transparent background needs output_format png or webp, not ${format}.`)
+  }
+  const model = args.model ?? DEFAULT_MODEL
+  if (args.complexity != null && !COMPLEXITY_MODELS.includes(model)) {
+    issue(
+      "complexity",
+      `complexity is documented only for ${COMPLEXITY_MODEL_NAMES}, not ${JSON.stringify(model.slice(0, 80))}. Omit complexity, or use one of those models.`,
+    )
+  }
+  if (args.output_compression != null && !COMPRESSED_FORMATS.includes(format)) {
+    issue(
+      "output_compression",
+      `output_compression needs output_format jpeg or webp set explicitly, not ${format}. Omit it, or choose jpeg or webp.`,
+    )
   }
 }
 
@@ -138,6 +187,8 @@ const generateSchema = strictArgs(
       .describe(
         `Optional output format: ${outputFormatValues(OUTPUT_FORMATS)}. gif is an animated GIF and svg a static vector document authored from a generated reference image. The bytes are saved as returned.`,
       ),
+    output_compression: compressionField,
+    complexity: complexityField,
     frame_count: z
       .number()
       .int()
@@ -175,7 +226,7 @@ const generateSchema = strictArgs(
     issue("frame_duration_ms", "frame_duration_ms is only used with output_format gif.")
   }
   if (args.svg_model != null && format !== "svg") issue("svg_model", "svg_model is only used with output_format svg.")
-  checkBackground(args, format, issue)
+  checkSharedControls(args, format, issue)
 })
 
 // GIF and SVG come only from the generations endpoint, so the edit tool refuses their controls instead of dropping them.
@@ -203,6 +254,8 @@ const editSchema = strictArgs(
       })
       .nullish()
       .describe(`Optional output format: ${outputFormatValues(EDIT_OUTPUT_FORMATS)}. The bytes are saved as returned.`),
+    output_compression: compressionField,
+    complexity: complexityField,
     mask: z
       .string()
       .min(1)
@@ -212,7 +265,7 @@ const editSchema = strictArgs(
       ),
   },
   EDIT_MOVED_ARGUMENTS,
-).superRefine((args, ctx) => checkBackground(args, args.output_format ?? DEFAULT_OUTPUT_FORMAT, issuer(ctx)))
+).superRefine((args, ctx) => checkSharedControls(args, args.output_format ?? DEFAULT_OUTPUT_FORMAT, issuer(ctx)))
 
 type GenerateArgs = z.output<typeof generateSchema>
 type EditArgs = z.output<typeof editSchema>
@@ -225,7 +278,7 @@ const openaiApiCredential = {
 } as const satisfies CredentialSpec
 
 // The fields both endpoints take. The raster formats keep the opaque background default; GIF and SVG send a background
-// only when the caller sets one.
+// only when the caller sets one. Compression and complexity are sent only when set, so the API keeps its defaults.
 function sharedBody(args: GenerateArgs | EditArgs) {
   const format = args.output_format ?? DEFAULT_OUTPUT_FORMAT
   const background = args.background ?? (isGenerationOnly(format) ? undefined : "opaque")
@@ -237,6 +290,8 @@ function sharedBody(args: GenerateArgs | EditArgs) {
     ...(background ? { background } : {}),
     n: 1,
     output_format: format,
+    ...(args.output_compression != null ? { output_compression: args.output_compression } : {}),
+    ...(args.complexity != null ? { complexity: args.complexity } : {}),
     stream: false,
   }
 }
@@ -258,8 +313,11 @@ const REQUIRES = `Requires an OpenAI Images API key: ${KEY_SOURCE}.`
 const DISCOVERY = `Call ${MODELS_TOOL} first.`
 const KEY_DETAIL = `The key is ${KEY_SOURCE}.`
 const SIZE_IS_REQUESTED = "Size is a request, so check the returned dimensions when they matter."
-const ONE_IMAGE = "Each call makes one image."
 const NO_REPEAT = "Do not repeat a rejected call unchanged."
+const TRANSPARENT = "background transparent makes a cut-out with alpha (png or webp output only)"
+const COMPRESSION_CONTROL = `output_compression ${COMPRESSION.min} to ${COMPRESSION.max} for jpeg or webp`
+const COMPLEXITY_CONTROL = `complexity low, medium or high for ${COMPLEXITY_MODEL_NAMES} only (separate from quality, which is sent unchanged)`
+const EXACT_MODEL = `To use another model, check its exact ID with ${MODELS_TOOL} model set to that ID: a listed ID shows the key can use it, not which formats or controls it supports.`
 
 export const openaiApiImagegen = {
   operation: "generate",
@@ -272,9 +330,10 @@ export const openaiApiImagegen = {
     details: [
       KEY_DETAIL,
       "Rasters suit photos, illustrations, textures and concepts. For an icon, logo or simple illustration that must scale or stay editable, output_format svg returns a static vector document; charts, diagrams and exact layouts are still better built as SVG or code directly.",
+      `Controls: ${TRANSPARENT}; output_format png, jpeg, webp, gif (animated, frame_count ${FRAME_COUNT.min} to ${FRAME_COUNT.max} and frame_duration_ms ${FRAME_DURATION_MS.min} to ${FRAME_DURATION_MS.max}, tool limits) or svg (static vector, optional svg_model); ${COMPRESSION_CONTROL}; ${COMPLEXITY_CONTROL}. An inpainting mask belongs to ${IMAGEEDIT_TOOL}.`,
       "The result reports pixel dimensions for rasters, the header's frame size for GIF (frames and animation are not checked), and the viewBox or width and height for SVG, in vector units. An SVG is refused unless it is a static vector document without scripts, external resources or embedded rasters.",
+      EXACT_MODEL,
       SIZE_IS_REQUESTED,
-      ONE_IMAGE,
     ],
   }),
   schema: generateSchema,
@@ -301,7 +360,12 @@ export const openaiApiImageedit = {
     discovery: DISCOVERY,
     requires: "Needs an OpenAI Images API key; the prompt and images are sent to OpenAI.",
     critical: `GIF and SVG come only from ${IMAGEGEN_TOOL}. ${NO_REPEAT}`,
-    details: [KEY_DETAIL, SIZE_IS_REQUESTED, ONE_IMAGE],
+    details: [
+      KEY_DETAIL,
+      `Controls: 1 to ${MAX_REFERENCE_IMAGES} PNG, JPEG or WebP reference images; an optional inpainting mask, a PNG whose fully transparent pixels mark the area of images[0] to edit (prompt-guided, not pixel-locked); ${TRANSPARENT}; output_format png, jpeg or webp; ${COMPRESSION_CONTROL}; ${COMPLEXITY_CONTROL}.`,
+      EXACT_MODEL,
+      SIZE_IS_REQUESTED,
+    ],
   }),
   schema: editSchema,
   credential: openaiApiCredential,

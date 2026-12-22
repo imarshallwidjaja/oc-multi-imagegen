@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { mkdtemp, readFile, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
 import { installPackage } from "../../scripts/stage-package"
 import { findReferenceEdit, readToolCalls } from "./tool-events"
 
@@ -19,6 +18,10 @@ const KILL_GRACE_MS = 10_000
 const TEST_TIMEOUT_MS = RUN_TIMEOUT_MS + KILL_GRACE_MS + 10_000
 const STYLE = "hand-drawn 90s Japanese animation style"
 
+// Targets OpenCode 2.6.6. Each stage runs `opencode run --standalone`, a private server for that run, from WORKDIR.
+// The rules deny `execute`, so OpenCode 2 lists the plugin's Code Mode tools as direct tools (image_imagegen and
+// image_imageedit for the Codex backend) and the event output records each call; Code Mode is tested separately.
+
 // Set by beforeAll: one temporary root that holds the work directory, the OpenCode config, the event evidence and
 // the staged package. It is kept after the run for review.
 let WORKDIR = ""
@@ -31,23 +34,30 @@ let running: ChildProcess | undefined
 async function writeOpencodeConfig(packageDir: string): Promise<void> {
   const cfgDir = path.join(XDG_CONFIG_HOME, "opencode")
   mkdirSync(cfgDir, { recursive: true })
+  // The last matching rule wins: everything is denied, then the Codex backend's two image tools are allowed by their
+  // bare permission names, and Code Mode (`execute`) and the host's own `generate_image` stay denied after them.
   const config = {
     $schema: "https://opencode.ai/config.json",
-    plugin: [pathToFileURL(packageDir).href],
-    permission: { "*": "deny", imagegen: "allow", imageedit: "allow" },
-    autoupdate: false,
+    plugins: [packageDir],
+    permissions: [
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "imagegen", resource: "codex", effect: "allow" },
+      { action: "imageedit", resource: "codex", effect: "allow" },
+      { action: "execute", resource: "*", effect: "deny" },
+      { action: "generate_image", resource: "*", effect: "deny" },
+    ],
+    update: "disable",
+    share: "disabled",
   }
   await writeFile(path.join(cfgDir, "opencode.jsonc"), JSON.stringify(config, null, 2))
 }
 
-// The caller's environment passes through, including PATH and the host's own sign-in (HOME, XDG_DATA_HOME,
-// OPENCODE_AUTH_CONTENT), except variables named OPENCODE or OPENCODE_* (OPENCODE_AUTH_CONTENT is kept),
-// OC_MULTI_IMAGEGEN_* and OC_E2E_*. XDG_CONFIG_HOME is replaced, so the run reads only the config written above, and
-// the backend is set to codex, so the sizes below are the Codex presets whatever the caller's environment selects.
+// The caller's environment passes through, including PATH and the host's own sign-in under HOME and XDG_DATA_HOME,
+// except variables named OPENCODE or OPENCODE_* (OPENCODE_AUTH_CONTENT included), OC_MULTI_IMAGEGEN_* and OC_E2E_*.
+// XDG_CONFIG_HOME is replaced, so the run reads only the global config written above, and the backend is set to codex,
+// so the sizes below are the Codex presets whatever the caller's environment selects.
 function opencodeEnvironment(): NodeJS.ProcessEnv {
-  const kept = Object.entries(process.env).filter(
-    ([name]) => name === "OPENCODE_AUTH_CONTENT" || !/^(OPENCODE(_|$)|OC_MULTI_IMAGEGEN_|OC_E2E_)/.test(name),
-  )
+  const kept = Object.entries(process.env).filter(([name]) => !/^(OPENCODE(_|$)|OC_MULTI_IMAGEGEN_|OC_E2E_)/.test(name))
   return { ...Object.fromEntries(kept), XDG_CONFIG_HOME, OC_MULTI_IMAGEGEN_BACKEND: "codex" }
 }
 
@@ -55,10 +65,15 @@ function opencodeEnvironment(): NodeJS.ProcessEnv {
 // passes RUN_TIMEOUT_MS gets SIGTERM, then SIGKILL after KILL_GRACE_MS; only that is reported as a timeout.
 async function runOpencode(name: string, prompt: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const args = ["run", prompt, "--format", "json", "--dir", WORKDIR]
+    const args = ["run", "--standalone", "--format", "json"]
     if (process.env.OPENCODE_MODEL) args.push("--model", process.env.OPENCODE_MODEL)
+    args.push(prompt)
     const chunks: Buffer[] = []
-    const proc = spawn("opencode", args, { stdio: ["ignore", "pipe", "inherit"], env: opencodeEnvironment() })
+    const proc = spawn("opencode", args, {
+      cwd: WORKDIR,
+      stdio: ["ignore", "pipe", "inherit"],
+      env: opencodeEnvironment(),
+    })
     running = proc
     let timedOut = false
     let killTimer: ReturnType<typeof setTimeout> | undefined
@@ -166,7 +181,7 @@ if (!LIVE) {
     stage("A", "man portrait 1024x1536", [], async () => {
       await runOpencode(
         "A",
-        `Use the imagegen tool to generate an image at character.png. ` +
+        `Use the image_imagegen tool to generate an image at character.png. ` +
           `Content: a man wearing a navy-blue samue and a red hachimaki headband, standing in a garden of cherry blossoms in full bloom. ` +
           `Style: ${STYLE}. Size: 1024x1536 (portrait).`,
       )
@@ -183,7 +198,7 @@ if (!LIVE) {
     stage("B", "woman landscape 1536x1024 (auto-versioned)", ["A"], async () => {
       await runOpencode(
         "B",
-        `Use the imagegen tool to generate an image at character.png. ` +
+        `Use the image_imagegen tool to generate an image at character.png. ` +
           `Content: a woman wearing a yellow yukata and holding a red wagasa parasol, standing in a garden at night with fireflies dancing around her. ` +
           `Style: ${STYLE}. Size: 1536x1024 (landscape).`,
       )
@@ -205,7 +220,8 @@ if (!LIVE) {
           `Preserve each character's outfit, hairstyle, and props exactly. ` +
           `Style: ${STYLE}. Size: 1672x941.`,
       )
-      // Require an edit that passed both references and saved together.png, so a separate imagegen call cannot supply it.
+      // Require a direct edit that passed both references and saved together.png, so a separate image_imagegen call
+      // cannot supply it.
       const { out } = findReferenceEdit(
         readToolCalls(output),
         ["character.png", "character-v2.png"],
@@ -223,7 +239,7 @@ if (!LIVE) {
     stage("D", "sticker with a transparent background", [], async () => {
       await runOpencode(
         "D",
-        `Use the imagegen tool to generate an image at sticker.png. ` +
+        `Use the image_imagegen tool to generate an image at sticker.png. ` +
           `Content: a sticker of a red paper lantern with a transparent background. ` +
           `Style: ${STYLE}. Size: 1254x1254.`,
       )

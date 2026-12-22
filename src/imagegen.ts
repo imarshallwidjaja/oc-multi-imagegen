@@ -2,17 +2,13 @@ import type { z } from "zod"
 import { acceptCredential, type CredentialFor, type CredentialSpec } from "./credential"
 import type { OutputFormat } from "./image-format"
 import { type MaskEntry, readReferenceImages } from "./input-image"
-import { saveGeneratedImage } from "./output-image"
+import { saveGeneratedImages } from "./output-image"
+import type { ProviderImages } from "./provider-images"
 import { IMAGEEDIT_TOOL, IMAGEGEN_TOOL, parseArgs, TOOL_OF } from "./schema"
 import { SKILL_NAME } from "./skill"
 import type { ImageTool, InfoTool, LookupTool, ReferenceRules, ToolSchema } from "./types"
 
-// The parts of an image tool's description that differ per backend. describeGenerationTool and describeEditTool put
-// the routing, skill, discovery, credential and critical rules first: an OpenCode 2 Code Mode catalog can show only the
-// first 497 characters of a description (OpenCode 2.3.2 cuts a longer one there and adds "..."), while argument
-// descriptions always appear in full. Argument mechanics (sizes, formats, limits, versioning) therefore live in the
-// argument descriptions. An agent that never loads the skill still needs the complete contract from the description
-// and its arguments.
+// Keep the complete contract in the description and arguments even when the agent cannot load the skill.
 export type ToolDescription = {
   // Who runs the request, for example "the OpenAI Images API".
   subject: string
@@ -32,7 +28,8 @@ export type GenerationDescription = ToolDescription & { what?: string }
 export const RASTER_MEDIUM =
   "Raster output suits photos, illustrations, textures and concepts; build icons, logos, charts and anything that must scale or stay editable as SVG or code."
 const SKILL_SENTENCE = `Load the ${SKILL_NAME} skill first if available and permitted.`
-const RESULT_PATH = "Use the returned out path for reads or edits."
+const RESULT_PATH =
+  "Each call requests one image and saves every valid result. Use the returned out path for reads or edits. For multiple files, outputs lists all paths, primary first. A partial failure lists retained paths; do not repeat the call."
 const GENERATIVE_EDIT = "Unmentioned areas can change; pixel-exact edits need an image editor."
 
 const assemble = (parts: Array<string | undefined>) => parts.filter(Boolean).join(" ")
@@ -80,10 +77,12 @@ type ImageToolBase<S extends GenerationSchema, C extends CredentialSpec> = {
   schema: S
   // The backend's credential; the flow checks the resolved one against it before any reference is read.
   credential: C
+  // Provider-specific permission, after backend access and before any reference is read.
+  authorize?: (credential: CredentialFor<C>, args: z.output<S>, signal: AbortSignal) => Promise<void>
   // The formats the tool saves, the same list its `out` argument describes. Other provider types are refused.
   outputFormats: readonly OutputFormat[]
   // Text appended to the result message for this call, for example to separate requested from verified settings.
-  resultNote?: (args: z.output<S>) => string | undefined
+  resultNote?: (args: z.output<S>, report?: string) => string | undefined
   // Appended to the error when the image was generated but could not be saved, for providers that bill generation.
   saveFailureNote?: string
 }
@@ -91,8 +90,7 @@ type ImageToolBase<S extends GenerationSchema, C extends CredentialSpec> = {
 // A tool that creates an image from text alone; it reads no reference image.
 export type GenerationToolSpec<S extends GenerationSchema, C extends CredentialSpec> = ImageToolBase<S, C> & {
   operation: "generate"
-  // Sends one request and returns the image bytes.
-  request: (credential: CredentialFor<C>, args: z.output<S>, signal: AbortSignal) => Promise<Uint8Array>
+  request: (credential: CredentialFor<C>, args: z.output<S>, signal: AbortSignal) => Promise<ProviderImages>
 }
 
 // A tool that changes or combines the images its required `images` argument names, read in order as data URLs.
@@ -103,14 +101,14 @@ export type EditToolSpec<S extends EditSchema, C extends CredentialSpec> = Image
   // For a tool with an inpainting mask: the call's mask entry, if any, and what the file must satisfy. The flow loads
   // it like a reference and checks it is a PNG with alpha and the pixel size of the first image.
   mask?: (args: z.output<S>) => MaskEntry | undefined
-  // Sends one request with the references, and the mask data URL when the call has one, and returns the image bytes.
+  // Sends one request with the references, and the mask data URL when the call has one.
   request: (
     credential: CredentialFor<C>,
     args: z.output<S>,
     references: string[],
     signal: AbortSignal,
     mask?: string,
-  ) => Promise<Uint8Array>
+  ) => Promise<ProviderImages>
 }
 
 // Parse and validate before the host is consulted, and authorize before any credential, reference image, or
@@ -136,7 +134,12 @@ export function defineImageTool(
       await host.authorize(name, { ...args })
       const directory = await host.resolveDirectory()
       const credential = acceptCredential(spec.credential, await host.resolveCredential())
-      let image: Uint8Array
+      host.signal.throwIfAborted()
+      if (spec.authorize) {
+        await spec.authorize(credential, args, host.signal)
+        host.signal.throwIfAborted()
+      }
+      let result: ProviderImages
       if (spec.operation === "edit") {
         const source = { directory, authorizeFetch: host.authorizeFetch, signal: host.signal }
         const { references, mask } = await readReferenceImages(
@@ -145,21 +148,19 @@ export function defineImageTool(
           spec.referenceRules(args),
           spec.mask?.(args),
         )
-        image = await spec.request(credential, args, references, host.signal, mask)
+        host.signal.throwIfAborted()
+        result = await spec.request(credential, args, references, host.signal, mask)
       } else {
-        image = await spec.request(credential, args, host.signal)
+        result = await spec.request(credential, args, host.signal)
       }
       host.signal.throwIfAborted()
-      const options = { preview: args.preview === true, expectTransparent: args.background === "transparent" }
-      const saved = await saveGeneratedImage(args.out, directory, image, spec.outputFormats, options).catch(
-        (error: unknown) => {
-          if (spec.saveFailureNote && error instanceof Error) {
-            throw new Error(`${error.message} ${spec.saveFailureNote}`, { cause: error })
-          }
-          throw error
-        },
-      )
-      const note = spec.resultNote?.(args)
+      const saved = await saveGeneratedImages(args.out, directory, result, spec.outputFormats, {
+        signal: host.signal,
+        preview: args.preview === true,
+        expectTransparent: args.background === "transparent",
+        saveFailureNote: spec.saveFailureNote,
+      })
+      const note = spec.resultNote?.(args, result.report)
       return note ? { ...saved, message: `${saved.message} ${note}` } : saved
     },
   }
@@ -189,6 +190,7 @@ export function defineLookupTool<S extends ToolSchema, C extends CredentialSpec>
       host.signal.throwIfAborted()
       await host.authorize(spec.name, { ...args })
       const credential = acceptCredential(spec.credential, await host.resolveCredential())
+      host.signal.throwIfAborted()
       const answer = await spec.lookup(credential, args, host.signal)
       host.signal.throwIfAborted()
       return answer

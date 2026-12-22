@@ -2,45 +2,52 @@
 
 [README](../README.md) · [Getting started](getting-started.md) · [Tool reference](tool-reference.md)
 
-OpenCode 1 runs one backend per plugin load. OpenCode 2 runs one or more. Every backend registers the same two image tools: `imagegen` creates a new image from text, and `imageedit` changes or combines existing images passed as references. The backend decides the credential, each tool's arguments, defaults and limits, and whether a model discovery tool exists.
+A plugin load runs one or more backends. Every backend registers the same two image tools: `imagegen` creates a new image from text, and `imageedit` changes or combines existing images passed as references. The backend decides the credential, each tool's arguments, defaults and limits, and whether a model discovery tool exists.
 
 | Backend ID | Provider | Credential | Image tools | Model discovery |
 | --- | --- | --- | --- | --- |
 | `codex` (default) | ChatGPT Codex image backend | OpenCode's ChatGPT sign-in for `openai` | `imagegen`, `imageedit` | None |
 | `openai-api` | Official OpenAI Images API | `OC_MULTI_IMAGEGEN_OPENAI_API_KEY`, otherwise saved `openai-images` key | `imagegen`, `imageedit` | `imagegen_models`, a live list of the key's models |
 | `nano-gpt` | NanoGPT normalized image API | `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY`, otherwise saved `nano-gpt-images` key | `imagegen`, `imageedit` | `imagegen_models`, the plugin's curated model table |
-| `opencode` (OpenCode 2 only) | Image models of OpenCode 2's connected providers | The model's own provider connection in OpenCode | `imagegen`, `imageedit` | `imagegen_models`, the host's enabled image models |
+| `opencode` | Image models of OpenCode's connected providers | The model's own provider connection in OpenCode | `imagegen`, `imageedit` | `imagegen_models`, the host's enabled image models |
 
 A call can't select another backend, and a failure doesn't trigger a retry or fallback to another backend.
+
+A provider may return more than one image for a request. Every backend asks for one image, and the plugin saves every valid image it receives; see [output files](tool-reference.md#output-files).
 
 ## Configuration
 
 The backend comes from one of two places:
 
-- **`OC_MULTI_IMAGEGEN_BACKEND`** in the environment of the OpenCode server. Both hosts read it. It selects one backend, and unset means `codex`. Changing it takes a server restart.
-- **Plugin options**, on OpenCode 2 only. They select one backend or several; see [OpenCode 2 plugin options](#opencode-2-plugin-options).
+- **`OC_MULTI_IMAGEGEN_BACKEND`** in the environment of the OpenCode server process; see [server environment](#server-environment). It selects one backend, and unset means `codex`. Changing it takes a server restart.
+- **Plugin options**, which select one backend or several; see [plugin options](#plugin-options).
 
-Use one of the two. On OpenCode 2, setting the variable and selecting backends in plugin options fails the plugin load, so neither is silently ignored and a project's configuration can't override a backend pinned in the server environment.
+Use one of the two. Setting the variable and selecting backends in plugin options fails the plugin load, so neither is silently ignored and a project's configuration can't override a backend pinned in the server environment.
 
 The plugin reads three environment variables:
 
 | Variable | Behavior |
 | --- | --- |
-| `OC_MULTI_IMAGEGEN_BACKEND` | Read once at plugin load. Empty or unknown values fail the load without registering image tools, and the error doesn't repeat the value. OpenCode 1 refuses `opencode`. |
+| `OC_MULTI_IMAGEGEN_BACKEND` | Read once at plugin load. Empty or unknown values fail the load without registering image tools, and the error doesn't repeat the value. |
 | `OC_MULTI_IMAGEGEN_OPENAI_API_KEY` | Image key for `openai-api` only, resolved on each call. |
 | `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY` | Image key for `nano-gpt` only, resolved on each call. |
 
 API keys always come from these variables or from keys saved in OpenCode, never from plugin options. The plugin reads no `.env` or other configuration file.
 
-Set variables in the environment of the OpenCode **server**. Exporting one in a shell that only starts a client attached to a running server doesn't change that server's environment.
+### Server environment
 
-### OpenCode 1 plugin entry
+The plugin reads these variables from the OpenCode server process. In OpenCode 2.6.6 that is normally the shared background service. The service is a separate process and doesn't inherit the shell you run `opencode` from, even when that command starts it, so a variable exported in your shell doesn't reach the plugin. Use one of these instead:
 
-OpenCode 1 takes no plugin options. A `backend` option left by an older build fails the load with a message naming the environment variable to use, and any other option fails too.
+- Select backends with [plugin options](#plugin-options) and save API keys in OpenCode, as described under [save a key in OpenCode](#save-a-key-in-opencode) and [NanoGPT](#nanogpt). This needs no environment variable.
+- Set the backend variable on the service with `opencode service set env OC_MULTI_IMAGEGEN_BACKEND openai-api`, then run `opencode service start`. Setting service configuration stops the service, and its next start applies the change.
+- Run a private server with `opencode --standalone`. It starts from your shell and uses that shell's environment.
+- For a server you run under systemd, set the backend variable in the unit, as in the [systemd example](#systemd-example).
 
-### OpenCode 2 plugin options
+Save API keys in OpenCode rather than in the service environment or a unit file.
 
-On OpenCode 2, write the plugin entry as an object with `options`. Select one backend with `backend`:
+### Plugin options
+
+Write the plugin entry as an object with `options`. Select one backend with `backend`:
 
 ```jsonc
 {
@@ -58,38 +65,30 @@ Or select several, in order, with `backends`:
 
 `backend` and `backends` are mutually exclusive. Each ID must be one of `codex`, `openai-api`, `nano-gpt` or `opencode`, and `backends` must be a nonempty list without duplicates. Any other option key fails the load. Errors name the option key or list position, never the value you wrote, so a key pasted into the wrong field doesn't reach a log.
 
-OpenCode 2 reads the options again whenever it reloads the plugin, so an edit to `opencode.jsonc` applies without restarting the server. With several backends, each backend's tools sit in their own Code Mode namespace; see [OpenCode 2 tool paths](tool-reference.md#opencode-2-tool-paths).
+OpenCode reads the options again whenever it reloads the plugin, so an edit to `opencode.jsonc` applies without restarting the server. With several backends, each backend's tools sit in their own Code Mode namespace; see [tool paths](tool-reference.md#tool-paths).
 
 ### systemd example
 
-For a system service named `opencode.service`, an OpenAI API configuration can use:
+When you run the OpenCode server yourself as a systemd service named `opencode.service`, select the OpenAI Images API in the unit:
 
 ```ini
 [Service]
 Environment=OC_MULTI_IMAGEGEN_BACKEND=openai-api
-EnvironmentFile=/etc/opencode/oc-multi-imagegen.env
 ```
 
-The environment file contains a placeholder here; store the real file with mode `600`:
+Save the key in OpenCode with `opencode auth login openai-images`, run as the system user that runs the service. Run `systemctl daemon-reload` and `systemctl restart opencode.service` after changing the unit. For a user unit, use `systemctl --user daemon-reload` and `systemctl --user restart opencode.service`.
 
-```sh
-OC_MULTI_IMAGEGEN_OPENAI_API_KEY=<OpenAI Images API key>
-```
-
-Run `systemctl daemon-reload` and `systemctl restart opencode.service` after changing the unit or its environment file. For a user unit, use `systemctl --user daemon-reload` and `systemctl --user restart opencode.service`, with an environment file you own, such as `%h/.config/opencode/oc-multi-imagegen.env`.
-
-Use `nano-gpt` and `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY` for NanoGPT. Keep keys in restricted environment files rather than readable unit files. These files are read by systemd, not by the plugin.
+For NanoGPT, set `nano-gpt` and save the key with `opencode auth login nano-gpt-images`.
 
 ## Codex
 
 Codex uses OpenCode's ChatGPT sign-in. Access depends on your account and the availability and limits of the ChatGPT Codex image backend; an OpenAI API key doesn't authenticate it.
 
-- **OpenCode 1** reads the `openai` OAuth entry from `OPENCODE_AUTH_CONTENT` when set, otherwise from `auth.json` under OpenCode's XDG data directory.
-- **OpenCode 2** resolves the active `openai` connection on every call. It accepts **Codex browser (legacy)** and **Codex device code (legacy)**, with the connection's account ID when present. It rejects the **Sign in with ChatGPT** token-sharing method, API keys, missing connections and unrecognized methods. Host credential lookup or refresh errors propagate unchanged.
+The plugin resolves the active `openai` connection on every call. It accepts only the legacy methods, **Codex browser (legacy)** and **Codex device code (legacy)**, with the connection's account ID when present. It rejects the **Sign in with ChatGPT** token-sharing method, API keys, missing connections and unrecognized methods. Host credential lookup or refresh errors propagate unchanged.
 
-OpenCode 2 doesn't read `OPENCODE_AUTH_CONTENT` or `auth.json`, and the plugin doesn't refresh OAuth tokens. Neither image API key variable affects Codex.
+The plugin doesn't read `OPENCODE_AUTH_CONTENT` or `auth.json`, and doesn't refresh OAuth tokens. Neither image API key variable affects Codex.
 
-`imagegen` posts to the Codex generations endpoint and `imageedit` to its edits endpoint, with up to five references. The default request names `gpt-image-2` with `quality: auto`. Model and quality overrides are sent as requested, but the Codex response doesn't identify the settings it applied. In a direct-request study on one ChatGPT Pro account on 2026-10-20, requests accepted nonexistent model names and didn't reliably honor requested quality tiers. Treat these controls as **requested, not verified**; a call using either override reports that distinction. See [sizes and output](tool-reference.md#sizes) for the similar distinction between requested and returned dimensions.
+`imagegen` posts to the Codex generations endpoint and `imageedit` to its edits endpoint, with up to five references. The default request names `gpt-image-2` with `quality: auto`. Model and quality overrides are sent as requested, and the result marks them unverified, even when the response reports some settings (see [provider-reported settings and warnings](tool-reference.md#provider-reported-settings-and-warnings)). In a direct-request study on one ChatGPT Pro account on 2026-10-20, requests accepted nonexistent model names and didn't reliably honor requested quality tiers. Treat these controls as **requested, not verified**; a call using either override reports that distinction. See [sizes and output](tool-reference.md#sizes) for the similar distinction between requested and returned dimensions.
 
 Codex has no model discovery. The backend offers no authoritative list of the models it applies, so the plugin registers no `imagegen_models` for it, and a model name is a request, not a choice it can confirm.
 
@@ -97,7 +96,7 @@ Codex has no model discovery. The backend offers no authoritative list of the mo
 
 This backend uses a key separate from the `openai` chat provider. The plugin sends it only to OpenAI: to `/v1/images/generations` for `imagegen`, to `/v1/images/edits` for `imageedit`, and to `/v1/models` when an agent calls `imagegen_models`. Loading the plugin doesn't check the key or make a network request.
 
-Both image tools default to model `gpt-image-2.6-sunburst`, quality `auto` and output format `png`. Any `model` or `quality` string is passed through; the API decides whether the model exists, the key can use it and the settings are supported. Image calls bill the key's account. HTTP errors include the status and response body, with the key removed.
+Both image tools default to model `gpt-image-2.6-sunburst`, quality `auto` and output format `png`. Both also take an optional `complexity` for `gpt-image-2.6-sunburst` and `gpt-image-2.6-flare`, and an optional `output_compression` for JPEG and WebP output; see [Codex and OpenAI arguments](tool-reference.md#codex-and-openai-arguments). Any `model` or `quality` string is passed through; the API decides whether the model exists, the key can use it and the settings are supported. Image calls bill the key's account. HTTP errors include the status and response body, with the key removed.
 
 `imagegen` can also return JPEG, WebP, an animated GIF or a static SVG. `imageedit` returns PNG, JPEG or WebP, because the edits endpoint doesn't produce GIF or SVG. [OpenAI output formats](tool-reference.md#openai-output-formats) describes the controls and what the plugin checks before saving.
 
@@ -124,19 +123,15 @@ It never reads `OPENAI_API_KEY`, which might be a chat key, or loads a dotenv fi
 
 ### Save a key in OpenCode
 
-- **OpenCode 1:** run `opencode auth login --provider openai-images`, or choose **Other** in the provider list and enter `openai-images`. The host saves an `api` entry. The plugin registers an API sign-in method, not a chat provider or model.
-- **OpenCode 2:** run `opencode auth login openai-images`, or connect the **OpenAI Images API** integration. It registers key and environment methods. When the variable is present, the plugin asks the host to resolve that environment connection directly, even if the host lists a saved key first. Otherwise it resolves the active saved connection.
+Run `opencode auth login openai-images`, or connect the **OpenAI Images API** integration. The plugin registers that integration with key and environment methods; it adds no chat provider or model.
 
-OpenCode 1 reads the variable itself after permission. Without it, it follows the host's stored-auth behavior: `OPENCODE_AUTH_CONTENT`, falling through to `auth.json` if that content doesn't parse. OpenCode 2 only checks variable presence and lets the host read the value; it never falls back to those files. Missing or non-key credentials produce a message naming the variable or sign-in command. Chat credentials are never used as an image key.
+When the variable is present, the plugin asks the host to resolve that environment connection directly, even if the host lists a saved key first. Otherwise it resolves the active saved connection. The plugin only checks whether the variable is present and lets the host read its value. It never reads `auth.json`, `OPENCODE_AUTH_CONTENT` or a dotenv file. Missing or non-key credentials produce a message naming the variable or sign-in command. Chat credentials are never used as an image key.
 
 ## NanoGPT
 
-Select `nano-gpt` and provide `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY` in the server environment, or save a key under `nano-gpt-images`:
+Select `nano-gpt` and save a key with `opencode auth login nano-gpt-images` or the **NanoGPT API** integration. The plugin also reads `OC_MULTI_IMAGEGEN_NANOGPT_API_KEY` from the [server environment](#server-environment).
 
-- **OpenCode 1:** `opencode auth login --provider nano-gpt-images`.
-- **OpenCode 2:** `opencode auth login nano-gpt-images`, or connect the **NanoGPT API** integration.
-
-Environment-over-saved precedence, failure behavior and per-host resolution work as for the OpenAI image key. The plugin doesn't read the other backends' keys, `NANOGPT_API_KEY` or dotenv files. It sends the key only to `https://api.nano-gpt.com/api/v1/images`. Result downloads carry no key.
+Environment-over-saved precedence, failure behavior and resolution work as for the OpenAI image key. The plugin doesn't read the other backends' keys, `NANOGPT_API_KEY` or dotenv files. It sends the key only to `https://api.nano-gpt.com/api/v1/images`. Result downloads carry no key.
 
 ### Generation and editing models
 
@@ -153,7 +148,7 @@ Every image call names an exact supported model ID. `imagegen` creates from text
 | WAN 2.7 Image Pro | `wan2.7-image-pro` | `wan2.7-image-pro` | `resolution`; generation includes `4k`, editing excludes it | Up to 9 |
 | Muse Image | `meta/muse-image/text-to-image` | `meta/muse-image/text-to-image` | `resolution` carries the aspect ratio | Up to 10 |
 
-The last three families and Seedream's base ID use the same exact ID with both tools. The tool and reference list select the operation; IDs are sent verbatim. Seedream's explicit `/edit` ID remains an additional edit route, not a generation route or a rewritten alias. The catalogue contains 17 operation entries for 13 distinct IDs. An exact-ID lookup describes every matching operation and returns separate argument schemas keyed by `imagegen` and `imageedit` when both apply.
+The last three families and Seedream's base ID use the same exact ID with both tools. The tool and reference list select the operation; IDs are sent verbatim. Seedream's explicit `/edit` ID remains an additional edit route, not a generation route or a rewritten alias. The catalogue contains 17 operation entries for 13 distinct IDs. An exact-ID lookup describes every matching operation and returns separate argument schemas keyed by `imagegen` and `imageedit` when both apply. Add `operation` to an exact-ID lookup to describe only that operation.
 
 Qwen Image 3 Pro limits a trimmed prompt to 800 Unicode code points. Its provider documents reference dimensions of 384 to 2048 pixels per side; the plugin does not enforce those pixel sizes. Seedream, WAN and Muse have no established prompt-length limit in this table. WAN's model page states 4K generation and 2K editing, so the plugin conservatively excludes `4k` from editing despite the endpoint's combined value list. WAN and Muse have no separate `aspect_ratio`, seed or output-format control. Muse's page describes WebP as its default; native output handling saves the returned format.
 
@@ -164,6 +159,8 @@ Agents are guided to respect the operator's model choice, otherwise pick a suppo
 The curated table follows NanoGPT documentation and public metadata, which are incomplete and inconsistent between sources. A missing control means this plugin doesn't send it, rather than proving the provider lacks it. [Response handling and limits](tool-reference.md#nanogpt-responses-and-errors) explain the supported result shapes.
 
 ### NanoGPT live workflow coverage
+
+The observations in this section are historical. They were recorded with earlier releases of the plugin, before version 4.0.0, and haven't been repeated on OpenCode 2.6.6.
 
 On 2026-11-02, standalone OpenCode 1.19.0 with chat model `openai/gpt-6-astra` ran one three-call chain per family below: a scene, a rainy reference edit and a character extraction using the preceding returned path. All 12 calls completed without retries; the scene generations and rainy edits worked. Each extraction prompt requested transparency without a `background` argument, which these four families do not expose.
 
@@ -196,31 +193,46 @@ Local evidence is retained at `/tmp/opencode/nanogpt-both-live-20261102/live/rep
 
 ## OpenCode connected models
 
-The `opencode` backend runs on OpenCode 2 only. It generates through the image models of the providers connected in OpenCode, using the host's `ctx.experimental.generate.image` and listing models with `ctx.model.list({ types: ["image"] })`. A host without both fails the plugin load with a message naming them. OpenCode 1 has neither and refuses `opencode` as a backend. The plugin holds no credential for this backend: OpenCode signs each request with the model's provider connection, and the prompt and references go to that provider.
+The `opencode` backend generates through the image models of the providers connected in OpenCode, using the host's `ctx.experimental.generate.image` and listing models with `ctx.model.list({ types: ["image"] })`. A host without both fails the plugin load with a message naming them. The plugin holds no credential for this backend: OpenCode signs each request with the model's provider connection, and the prompt and references go to that provider.
 
 - **`imagegen_models`** asks for the `imagegen_models` permission on the `opencode` resource, then lists the enabled image models as `providerID/modelID` with their display name, their variants and `edit: yes` or `edit: no` for whether the model accepts input images. `query` filters by words that must all appear in the reference or name, ignoring case; `model` checks one exact `providerID/modelID`. Nothing is cached.
 - **`imagegen`** and **`imageedit`** require `model` as `providerID/modelID` or `providerID/modelID#variant`. The provider ID ends at the first `/`, so a model ID can hold further slashes, as in `openrouter/black-forest-labs/flux-2-pro#hd`. Before generating, the plugin checks the host's catalog: the model must be an enabled image model, a named variant must exist, and an `imageedit` model must accept input images.
 
-[OpenCode inputs](tool-reference.md#opencode-inputs) lists the arguments and reference limits, and [OpenCode aspect and resolution](tool-reference.md#opencode-aspect-and-resolution) covers sizing.
+The image tools need two permissions, both granted before any reference is read:
 
-OpenCode's own image generation applies the host's retry policy for one-shot requests, which retries eligible provider errors up to three times. This is the one exception to the plugin's no-retry rule: the host manages those retries, and the plugin itself sends one request. Cancellation is forwarded to the host as `{ signal }`; OpenCode 2.4 and later stop in-flight work with it, while OpenCode 2.3.2 ignores it. On every version the plugin checks for cancellation after the catalog lookup and before saving, so a cancelled call starts no generation after the lookup and writes no file.
+1. The plugin's own `imagegen` or `imageedit` permission on the `opencode` resource.
+2. OpenCode's `generate_image` permission on the exact model reference the call names, including `#variant` when set.
+
+A denial of either stops the call. `imagegen_models` needs only its own permission. [OpenCode backend and generate_image](permissions.md#opencode-backend-and-generate_image) shows the rules.
+
+The result reports the saved file's measured pixel dimensions. It can also list a bounded set of the settings and warnings that the provider reports through the host, as described under [provider-reported settings and warnings](tool-reference.md#provider-reported-settings-and-warnings); the plugin can't confirm that the provider applied those settings. [OpenCode inputs](tool-reference.md#opencode-inputs) lists the arguments and the reference limit of 16 images, each at most 20 MiB. [OpenCode aspect and resolution](tool-reference.md#opencode-aspect-and-resolution) covers sizing.
+
+OpenCode's own image generation applies the host's retry policy for one-shot requests, which retries eligible provider errors. This is the one exception to the plugin's no-retry rule: the host manages those retries, and the plugin itself sends one request. Cancellation is forwarded to the host as `{ signal }`. The plugin also checks for cancellation after the catalog lookup and before saving, so a cancelled call starts no generation after the lookup. Cancellation during saving stops before the next file; files already saved are kept and the error lists them.
+
+OpenCode 2.6.6 also offers a built-in, experimental `generate_image` tool. The `opencode` backend uses the same `generate_image` permission but waits for and saves results differently; [built-in image generation](tool-reference.md#built-in-image-generation) compares them.
 
 ## Compatibility and recorded coverage
 
-| Host | Support floor | Recorded coverage |
+Version 4.0.0 supports OpenCode 2.6.6 only. It is built against the type definitions of `@opencode/plugin` 2.6.6 and checked with mocked unit tests against a fake host. This guide records no live run of version 4.0.0. For OpenCode 1 and earlier OpenCode 2 releases, use `oc-multi-imagegen@3.0.0`.
+
+Path resolution and the server-side file system are unchanged from 3.0.0. Relative paths follow the calling session's directory, and the plugin reads references from and writes results to the file system of the OpenCode server process. This guide makes no claim about remote or hosted OpenCode servers.
+
+### Recorded runs of earlier releases
+
+The runs below tested releases before 4.0.0 on OpenCode 1 and earlier OpenCode 2 versions. They are historical and don't establish the behavior of version 4.0.0 or of OpenCode 2.6.6.
+
+| Host | 3.x support floor | Recorded coverage |
 | --- | --- | --- |
 | OpenCode 1 | 1.18.29 | 1.19.3: real-agent Codex, OpenAI API and NanoGPT runs. Floor: plugin/skill load and OpenAI API sign-in registration only. |
-| OpenCode 2 | 2.3.2 | 2.0.32: real-agent Codex, OpenAI API and NanoGPT runs, with the image tools registered as direct tools. No live run has used 2.3.2 or Code Mode registration. |
+| OpenCode 2 | 2.3.2 | 2.0.32: real-agent Codex, OpenAI API and NanoGPT runs, with the image tools registered as direct tools. No live run used 2.3.2 or Code Mode registration. |
 
-No recorded live run covers the `opencode` backend, the `image` Code Mode namespace, OpenCode 2 plugin options, several backends in one load, HTTPS reference URLs, the OpenAI `mask` or inline `preview`. Mocked unit tests cover them against a fake host.
+No recorded live run covered the `opencode` backend, the `image` Code Mode namespace, plugin options, several backends in one load, HTTPS reference URLs, the OpenAI `mask` or inline `preview`.
 
-The OpenCode 2 floor is 2.3.2 because the plugin registers its tools for Code Mode, and that registration relies on two host behaviors. OpenCode exposes Code Mode tools as direct tools to an agent whose rules deny `execute` from 2.2.0 (see [permissions](permissions.md#opencode-2)), and shows 500-character description previews in the inline catalog from 2.3.1. Both behaviors were checked against the 2.3.2 source.
+The Codex container runs covered skill loading and image generation before backend selection existed. OpenAI API runs covered generation and a reference edit on each host, including environment-key precedence and, in an earlier run, saved keys. One recorded run, on OpenCode 1.19.3 and 2.0.32, exercised `imageedit` on Codex and the OpenAI Images API: the agent generated with `imagegen` and edited that result with `imageedit`, and every call completed. The earlier recorded reference edits on those backends predate `imageedit`: each was an `imagegen` call with `images`. The [container runbook](https://github.com/imarshallwidjaja/oc-multi-imagegen/blob/main/docs/container-testing.md) holds the current procedure.
 
-The Codex container runs covered skill loading and image generation before backend selection existed. OpenAI API runs covered generation and a reference edit on each host, including environment-key precedence and, in an earlier run, saved keys. Intermediate or newer host versions aren't established by those runs. One recorded run, on OpenCode 1.19.3 and 2.0.32, exercised `imageedit` on Codex and the OpenAI Images API: the agent generated with `imagegen` and edited that result with `imageedit`, and every call completed. The earlier recorded reference edits on those backends predate `imageedit`: each was an `imagegen` call with `images`. The [container runbook](https://github.com/imarshallwidjaja/oc-multi-imagegen/blob/main/docs/container-testing.md) retains the recorded evidence and source identities.
+The README artwork is a separate live Codex example chain, not a container compatibility run. For the OpenAI Images API's `imagegen_models`, its `gpt-image-2.6-sunburst` default and its GIF and SVG output, container runs on OpenCode 1.19.3 and 2.0.32 on 2026-11-05 observed the following. With plugin source at commit `39869d3`, PNG generation and a reference edit with the default model completed, a four-frame GIF completed at 768x768 and was rejected at 1024x1024, and SVG without `svg_model` was rejected because the account requires an author. With plugin source at commit `36d2f01`, SVG with the operator-chosen author `svg_model: "gpt-6.1-sol"` completed on both hosts and saved a static SVG of paths, rects and a circle with a 1024x1024 viewBox. On those runs `imagegen_models` returned 403 because the key lacked `api.model.read`. A later run with plugin source at commit `026e0e5` covered generation with `imagegen` and a reference edit with `imageedit`; in it every `imagegen_models` call completed and listed 11 of the key's 96 model IDs with `gpt-image-2.6-sunburst` as the default.
 
-The README artwork is a separate live Codex example chain, not a new container compatibility run. The NanoGPT standalone sample described above does not itself establish container or OpenCode 2 parity. For the OpenAI Images API's `imagegen_models`, its `gpt-image-2.6-sunburst` default and its GIF and SVG output, container runs on OpenCode 1.19.3 and 2.0.32 on 2026-11-05 observed: with plugin source at commit `39869d3`, PNG generation and a reference edit with the default model completed, a four-frame GIF completed at 768x768 and was rejected at 1024x1024, and SVG without `svg_model` was rejected because the account requires an author; with plugin source at commit `36d2f01`, SVG with the operator-chosen author `svg_model: "gpt-6.1-sol"` completed on both hosts and saved a static SVG of paths, rects and a circle with a 1024x1024 viewBox. On those runs `imagegen_models` returned 403 because the key lacked `api.model.read`. Between `36d2f01` and the integrated commit `9e9e93c`, only the SVG check, documentation and tests changed, and those commits were not run live. A later run with plugin source at commit `026e0e5` covered generation with `imagegen` and a reference edit with `imageedit`, not the GIF or SVG cases; in it every `imagegen_models` call completed and listed 11 of the key's 96 model IDs with `gpt-image-2.6-sunburst` as the default. That run's live coverage ended at `026e0e5`; later commits changed plugin source as well as documentation and tests.
-
-On 2026-11-08 UTC, a scoped real-agent verification of source `657763cc` exercised OpenCode 1.19.3 and 2.0.32 with all three backends. Each host completed Codex PNG generation and editing, OpenAI PNG generation and editing plus JPEG, WebP, four-frame GIF and SVG generation, and NanoGPT `bytedance/seedream-v5.0-pro` generation and editing with `resolution: 1k`. OpenAI model lookups completed on both hosts and listed the SVG author `gpt-6.1-sol` used in those calls. The edits used two synthetic reference images and visually preserved the subject and pattern with generative variation. The GIFs were valid animations, though their loops showed jumps. Codex and OpenAI image calls requested default models and low quality; the applied models and quality were not verified. This scoped verification did not rerun the support floor or the container runbook's full journey.
+On 2026-11-08 UTC, a scoped real-agent verification of source `657763cc` exercised OpenCode 1.19.3 and 2.0.32 with the Codex, OpenAI Images API and NanoGPT backends. Each host completed Codex PNG generation and editing, OpenAI PNG generation and editing plus JPEG, WebP, four-frame GIF and SVG generation, and NanoGPT `bytedance/seedream-v5.0-pro` generation and editing with `resolution: 1k`. OpenAI model lookups completed on both hosts and listed the SVG author `gpt-6.1-sol` used in those calls. Codex and OpenAI image calls requested default models and low quality; the applied models and quality were not verified.
 
 ## Account access and data
 

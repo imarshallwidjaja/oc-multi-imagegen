@@ -3,7 +3,6 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { ImageCredential } from "../../src/credential"
-import plugin from "../../src/index"
 import { nanoGptBackend } from "../../src/nano-gpt"
 import {
   CONTROL_NAMES,
@@ -15,19 +14,18 @@ import {
   type NanoModel,
 } from "../../src/nano-gpt-models"
 import type { ImageTool, ImageToolHost } from "../../src/types"
-import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, WEBP_BUFFER } from "./fixtures"
-import { loadV2Tool, STORED_CREDENTIALS, selectBackendVariable, v1ToolContext, v2Text } from "./hosts"
+import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, rejectionOf, WEBP_BUFFER } from "./fixtures"
+import { loadV2Tool, v2Text } from "./hosts"
 
 // NanoGPT-specific behavior: the model registry and the schemas derived from it, the request each tool sends, how the
 // response is read, and the local information tool. Behavior shared with the other backends (permission order,
-// cancellation, versioning, credentials per host) is covered once in imagegen.test.ts, v1.test.ts and v2.test.ts.
+// cancellation, versioning, credentials) is covered in imagegen.test.ts and v2.test.ts.
 // Every request here goes to a mocked fetch: nothing in this file shows that NanoGPT accepts these requests.
 isolateEnvironment()
 const originalFetch = globalThis.fetch
 let dir: string
 
 beforeEach(async () => {
-  process.env.OPENCODE_AUTH_CONTENT = JSON.stringify(STORED_CREDENTIALS)
   dir = await mkdtemp(path.join(os.tmpdir(), "nano-"))
   await writeFile(path.join(dir, "ref.png"), PNG_BUFFER)
 })
@@ -466,10 +464,52 @@ describe("NanoGPT responses", () => {
       expect(await readdir(dir)).toEqual(["ref.png"])
     }
 
-  test(
-    "refuses several images instead of saving the first and discarding the rest",
-    fails({ data: [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }] }, "data holds 2 images but one was requested"),
-  )
+  test("loads mixed results serially, skipping malformed entries and continuing after a download failure", async () => {
+    const first = "https://cdn.example/1?sig=SECRET"
+    const last = "https://cdn.example/2?sig=SECRET"
+    const data = [
+      { b64_json: PNG_BASE64, url: first },
+      { b64_json: PNG_BASE64 },
+      { url: "http://cdn.example/invalid" },
+      { url: first },
+      { url: last },
+    ]
+    let finished = false
+    const fetchMock = stubFetch(async (url) => {
+      if (String(url) === ENDPOINT) return Response.json({ data })
+      if (String(url) === first) {
+        await Promise.resolve()
+        finished = true
+        throw new Error(first)
+      }
+      return finished ? new Response(JPEG_BUFFER) : new Response(null, { status: 500 })
+    })
+    const error = await rejectionOf(generate())
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([ENDPOINT, first, last])
+    expect(error.message).toMatch(/Image 1: .*both b64_json and url/)
+    expect(error.message).toMatch(/Image 3: .*not an https URL/)
+    expect(error.message).toMatch(/Image 4: .*downloading the image/)
+    expect(error.message).toContain("NanoGPT may already have charged")
+    expect(error.message).not.toMatch(/nothing was saved|SECRET|cdn\.example/i)
+    expect(await Bun.file(path.join(dir, "cat-1.jpg")).bytes()).toEqual(new Uint8Array(JPEG_BUFFER))
+  })
+
+  test("cancellation between saves reports the retained file and stops all later downloads", async () => {
+    const controller = new AbortController()
+    const data = [{ b64_json: PNG_BASE64 }, { url: "https://cdn.example/1" }, { url: "https://cdn.example/2" }]
+    const fetchMock = stubFetch((url) => {
+      if (String(url) === ENDPOINT) return Response.json({ data })
+      controller.abort(new Error("cancelled while downloading"))
+      return new Response(PNG_BUFFER)
+    })
+    const act = run("imagegen", { model: "nano-banana-pro", prompt: "p", out: "cat.png" }, key, controller.signal)
+    const error = await rejectionOf(act)
+    expect(error.message).toContain(path.join(dir, "cat.png"))
+    expect(error.message).toContain("cancelled while downloading")
+    expect(error.message).toContain("Do not repeat")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect((await readdir(dir)).sort()).toEqual(["cat.png", "ref.png"])
+  })
   test(
     "refuses a job description, because the plugin does not poll",
     fails(
@@ -488,6 +528,20 @@ describe("NanoGPT responses", () => {
   })
   test("refuses a response without data", fails({ created: 1 }, "data holds no image."))
   test("refuses empty data", fails({ data: [] }, "data holds no image."))
+  test.each([
+    ["empty data", { data: [] }, "data holds no image."],
+    ["a pending job", { status: "processing", runId: "run_1" }, "This plugin does not poll"],
+  ])("explains a refusal of %s with the filtered provider warnings", async (_name, body, refusal) => {
+    const warnings = ["Image withheld by moderation", "Rejected for sk-nano at https://cdn.example/SECRET"]
+    stubFetch(() => Response.json({ ...body, warnings }))
+    const error = await rejectionOf(generate())
+    expect(error.message).toContain(refusal)
+    expect(error.message).toContain("NanoGPT may already have charged for this generation.")
+    expect(error.message).toContain('Provider warning: "Image withheld by moderation"')
+    expect(error.message).toContain("Provider warning omitted.")
+    expect(error.message).not.toMatch(/sk-nano|SECRET|cdn\.example/)
+    expect(await readdir(dir)).toEqual(["ref.png"])
+  })
   test("refuses an entry with neither field", fails({ data: [{}] }, "neither b64_json nor url"))
   test(
     "refuses an entry with both fields",
@@ -698,7 +752,7 @@ describe("NanoGPT image URLs", () => {
 
       const saved = await run("imagegen", { model: "nano-banana-pro", prompt: "p", out: "cat.png" })
 
-      expect(await Bun.file(saved.savedPath).bytes()).toEqual(new Uint8Array(bytes))
+      expect(await Bun.file(saved.outputs[0].out).bytes()).toEqual(new Uint8Array(bytes))
       expect(fetchMock).toHaveBeenCalledTimes(2)
       const [url, init] = fetchMock.mock.calls[1]
       expect(String(url)).toBe("https://cdn.nano-gpt.example/img/1.png?sig=SECRET")
@@ -873,7 +927,7 @@ describe("NanoGPT image URLs", () => {
 
     const saved = await generate()
 
-    expect(await Bun.file(saved.savedPath).bytes()).toEqual(new Uint8Array(PNG_BUFFER))
+    expect(await Bun.file(saved.outputs[0].out).bytes()).toEqual(new Uint8Array(PNG_BUFFER))
   })
 
   test("saves nothing when the downloaded bytes are not an accepted image format", async () => {
@@ -886,37 +940,56 @@ describe("NanoGPT image URLs", () => {
   })
 })
 
-// The tools as the hosts register them. The saved-image behavior of imagegen and imageedit is covered in
-// imagegen.test.ts; this covers the information tool, which needs nothing from the host.
-describe.each([
-  ["OpenCode 1", "v1"],
-  ["OpenCode 2", "v2"],
-] as const)("imagegen_models through %s", (_host, version) => {
+describe("imagegen_models through OpenCode 2", () => {
   let fetchMock: ReturnType<typeof stubFetch>
   beforeEach(() => {
-    // Nothing may be needed to answer: no key in the store and a failing network. Resolving a credential would fail.
-    process.env.OPENCODE_AUTH_CONTENT = "{}"
     fetchMock = stubFetch(() => {
       throw new Error("the information tool must not use the network")
     })
   })
+  afterEach(() => {
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 
   async function ask(args: unknown) {
-    if (version === "v1") {
-      selectBackendVariable("nano-gpt")
-      const hooks = await plugin.server({} as never)
-      const asks: unknown[] = []
-      const result = (await hooks.tool?.imagegen_models.execute(
-        args as never,
-        v1ToolContext(dir, new AbortController().signal, async (input) => void asks.push(input)),
-      )) as { output: string }
-      return { text: result.output, touched: asks }
-    }
     const loaded = await loadV2Tool({ directory: dir, backend: "nano-gpt" })
     const result = await loaded.run(args, undefined, undefined, "imagegen_models")
     const { assert, active, resolve, sessionGet } = loaded.calls
     return { text: v2Text(result.content), touched: [...assert, ...active, ...resolve, ...sessionGet] }
   }
+  // A model description ends with its argument schema as JSON.
+  const schemaIn = (text: string) => JSON.parse(text.slice(text.indexOf("{")))
+
+  test.each([
+    ["generate", "imagegen", "imageedit"],
+    ["edit", "imageedit", "imagegen"],
+  ] as const)("returns only the %s entry of an ID both tools use", async (operation, tool, other) => {
+    const model = "wan2.7-image-pro"
+    const { text } = await ask({ model, operation })
+    const schema = schemaIn(text)
+    expect(schema.tool).toBe(tool)
+    expect(schema.properties.model.const).toBe(model)
+    expect(schema.properties.resolution.enum).toEqual(findModel(operation, model)?.resolutions)
+    expect(text).toStartWith(`${model} (WAN 2.7 Image Pro, ${operation} model, used with ${tool})`)
+    expect(text).toContain(
+      `The ${operation === "edit" ? "generate" : "edit"} model of this family is ${model} (${other}).`,
+    )
+    expect(text).not.toContain("Arguments by tool")
+  })
+
+  test("returns the matching operation of a single-operation model", async () => {
+    const { text } = await ask({ model: "nano-banana-pro-edit", operation: "edit" })
+    expect(schemaIn(text).tool).toBe("imageedit")
+  })
+
+  test("matches control values per operation and searches tool names", async () => {
+    const { text } = await ask({ operation: "edit", query: "4k" })
+    expect(text).toContain("- nano-banana-pro-edit (")
+    expect(text).not.toContain("- wan2.7-image-pro (")
+    expect((await ask({ operation: "generate", query: "4k" })).text).toContain("- wan2.7-image-pro (")
+    expect((await ask({ query: "xhigh" })).text).toContain("2 of 17 shown")
+    expect((await ask({ query: "imageedit xhigh" })).text).toContain("1 of 17 shown")
+  })
 
   test("answers from the registry without a permission, credential, session, file or network access", async () => {
     const { text, touched } = await ask({})
@@ -928,7 +1001,6 @@ describe.each([
     expect(text).toContain("17 of 17 shown; 13 distinct IDs shown")
     expect(text).toContain("Sampled live workflow coverage:")
     expect(touched).toEqual([])
-    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   test("filters by operation, family and query words", async () => {
@@ -952,7 +1024,7 @@ describe.each([
     expect(text).toContain("- resolution: 1:1, 16:9, 9:16, 3:2, 2:3, 4:3, 3:4, 1k, 2k")
     expect(text).toContain("10485760 bytes")
     expect(text).toContain("Sampled live workflow coverage and limits:")
-    const schema = JSON.parse(text.slice(text.indexOf("{")))
+    const schema = schemaIn(text)
     expect(schema.tool).toBe("imageedit")
     expect(schema.required).toEqual(["model", "prompt", "out", "images"])
     expect(schema.additionalProperties).toBe(false)
@@ -980,7 +1052,7 @@ describe.each([
 
   test.each(DUAL_IDS)("describes both operation schemas for %s", async (id) => {
     const { text } = await ask({ model: id })
-    const schemas = JSON.parse(text.slice(text.indexOf("{")))
+    const schemas = schemaIn(text)
     expect(Object.keys(schemas)).toEqual(["imagegen", "imageedit"])
     expect(schemas.imagegen.required).toEqual(["model", "prompt", "out"])
     expect(schemas.imageedit.required).toEqual(["model", "prompt", "out", "images"])
@@ -997,11 +1069,20 @@ describe.each([
   test.each([
     ["an unknown model", { model: "nano-banana-pro-v2" }, "Invalid option"],
     ["a model with a filter", { model: "nano-banana-pro", family: "flux-3" }, "model cannot be combined with"],
+    [
+      "a model with a query",
+      { model: "nano-banana-pro", query: "4k" },
+      "model cannot be combined with family or query",
+    ],
+    [
+      "a model for the other operation",
+      { model: "nano-banana-pro", operation: "edit" },
+      "nano-banana-pro is for imagegen, not imageedit. Use imagegen with it, or imageedit with nano-banana-pro-edit.",
+    ],
     ["an unknown family", { family: "dall-e" }, "at family"],
     ["an unknown argument", { limit: 5 }, 'Unrecognized key: "limit"'],
   ])("rejects %s without the network", async (_name, args, message) => {
     await expect(ask(args)).rejects.toThrow(message)
-    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 
@@ -1014,6 +1095,9 @@ describe("NanoGPT tool guidance", () => {
     (name) => {
       const text = description(name)
 
+      expect(text).toContain(`with model set to an exact ID and operation ${name === "imagegen" ? "generate" : "edit"}`)
+      expect(text).toContain("A transparent background control exists only for GPT Image 2.5 Flare")
+      expect(text).toContain("quality tiers only for GPT Image 2.5 Flare")
       expect(text).toContain("use the model the operator named when this tool supports it")
       expect(text).toContain("give a short reason")
       expect(text).toContain("Ask the operator only when required input is missing")
@@ -1058,22 +1142,31 @@ describe("NanoGPT model limits", () => {
     ["wan2.7-image-pro", 9, 31457280],
     ["meta/muse-image/text-to-image", 10, 31457280],
   ] as const
-  test.each(profiles)("%s enforces count and byte boundaries before fetch", async (id, count, bytes) => {
-    const fetchMock = stubFetch()
-    await edit({ images: Array(count).fill("ref.png") }, id)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    // The largest limit is also the schema's array limit, which refuses an extra reference with its own wording.
-    await expect(edit({ images: Array(count + 1).fill("ref.png") }, id)).rejects.toThrow(
-      new RegExp(`at most ${count} reference images|expected array to have <=${count} items`),
-    )
-    const atLimit = Buffer.alloc(bytes)
-    PNG_BUFFER.copy(atLimit)
-    await writeFile(path.join(dir, "limit.png"), atLimit)
-    await edit({ images: ["limit.png"] }, id)
-    await writeFile(path.join(dir, "limit.png"), Buffer.concat([atLimit, Buffer.from([0])]))
-    await expect(edit({ images: ["limit.png"] }, id)).rejects.toThrow("reference image is too large")
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-  })
+  // Each case writes and encodes a reference of up to 30 MiB, which can outlast the default 5 s under a loaded suite run;
+  // a timed-out case would keep writing into the directory afterEach has already removed.
+  test.each(profiles)(
+    "%s enforces count and byte boundaries before fetch",
+    async (id, count, bytes) => {
+      const fetchMock = stubFetch()
+      await edit({ images: Array(count).fill("ref.png") }, id)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      // The largest limit is also the schema's array limit, which refuses an extra reference with its own wording.
+      await expect(edit({ images: Array(count + 1).fill("ref.png") }, id)).rejects.toThrow(
+        new RegExp(`at most ${count} reference images|expected array to have <=${count} items`),
+      )
+      const atLimit = Buffer.alloc(bytes)
+      PNG_BUFFER.copy(atLimit)
+      await writeFile(path.join(dir, "limit.png"), atLimit)
+      await edit({ images: ["limit.png"] }, id)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // Release the recorded request, whose body holds the encoded at-limit reference.
+      fetchMock.mockClear()
+      await writeFile(path.join(dir, "limit.png"), Buffer.concat([atLimit, Buffer.from([0])]))
+      await expect(edit({ images: ["limit.png"] }, id)).rejects.toThrow("reference image is too large")
+      expect(fetchMock).not.toHaveBeenCalled()
+    },
+    15_000,
+  )
   test.each(["imagegen", "imageedit"])("%s enforces Qwen Unicode prompt boundary", async (name) => {
     const fetchMock = stubFetch()
     const base = { model: "qwen-image-3-pro", out: "o.png", ...(name === "imageedit" ? { images: ["ref.png"] } : {}) }

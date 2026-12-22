@@ -35,7 +35,7 @@ export const previewField = () =>
     .boolean()
     .nullish()
     .describe(
-      "Optional inline image preview on OpenCode 2; defaults to false. When true, attaches the saved PNG, JPEG or WebP (up to 3.5 MiB) directly to the tool response. Leave false for batches.",
+      "Optional inline preview of the first saved image only; defaults to false. Attaches a PNG, JPEG or WebP up to 3.5 MiB directly to the tool response.",
     )
 
 // The destination argument of an image tool, naming the formats it saves: pass the same list as the tool's
@@ -44,7 +44,7 @@ export function outField(outputFormats: readonly OutputFormat[]) {
   return z
     .string()
     .describe(
-      `Destination path, relative to the project directory unless absolute. Saves native ${listFormatNames(outputFormats)} bytes without conversion, adjusting the extension to match. An existing file, even one a concurrent call created first, is kept and the image gets the first free -vN suffix, up to -v999.`,
+      `Destination path, relative to the project directory unless absolute. Saves native ${listFormatNames(outputFormats)} bytes without conversion, adjusting the extension to match. Extra images get -1, -2 and so on before the extension. Existing files are kept; each collision gets the first free -vN suffix, up to -v999.`,
     )
 }
 
@@ -98,8 +98,7 @@ function controlFields(spec: ArgsSpec) {
   }
 }
 
-// The imagegen arguments of the Codex and OpenAI Images API backends: text only. OpenCode 1 takes the raw shape,
-// OpenCode 2 takes the object schema, and execution parses raw input with the same schema.
+// The imagegen arguments of the Codex and OpenAI Images API backends: text only.
 export function generationShape(spec: ArgsSpec) {
   return {
     prompt: z.string().describe(PROMPT_DESCRIPTION.generate),
@@ -135,18 +134,23 @@ export function editShape(spec: EditArgsSpec) {
   }
 }
 
-// Structured result of a saved image on OpenCode 2: the { out, versioned } metadata both hosts report, plus the report
-// text. Code Mode returns only this output when a tool declares one, so the report must be part of it.
-export const resultSchema = z.object({
+// Code Mode returns only this output when a tool declares one, so the report must be part of it.
+const savedOutput = z.object({
   out: z.string().describe("Actual absolute path of the saved image file. Use this path for reads or edits."),
   versioned: z
     .boolean()
     .describe("True only when the format-adjusted target existed and a -vN collision suffix was used."),
+})
+
+export const resultSchema = z.object({
+  ...savedOutput.shape,
+  outputs: z
+    .array(savedOutput)
+    .optional()
+    .describe("When multiple files are saved, all files in order, primary first."),
   message: z
     .string()
-    .describe(
-      "Human-readable report with the saved path, format, dimensions and any requested-vs-verified settings note.",
-    ),
+    .describe("Each saved path, its measured image properties, and any provider warnings or settings notes."),
 })
 
 // Hosts can call execute without validating arguments first, so execution parses them again with the complete schema.

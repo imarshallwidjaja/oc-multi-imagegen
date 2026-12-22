@@ -4,16 +4,13 @@ import { fileURLToPath } from "node:url"
 
 export const SKILL_NAME = "oc-multi-imagegen"
 
-// Both src/ and the bundled dist/ sit directly below the package root, so this is <package>/skills in a
-// checkout and in an installed package. OpenCode 1 resolves relative skill paths against the project, so the
-// path handed to it must be absolute.
+// Both src/ and the bundled dist/ sit directly below the package root.
 export const SKILLS_DIRECTORY = fileURLToPath(new URL("../skills", import.meta.url))
 export const SKILL_FILE = path.join(SKILLS_DIRECTORY, SKILL_NAME, "SKILL.md")
 
 export type PackagedSkill = { name: string; description: string; content: string; path: string }
 
-// The frontmatter holds `name` and `description` as one JSON string each, which is also valid YAML, so
-// OpenCode 1's loader and this parser read the same metadata without a YAML dependency.
+// The frontmatter uses one JSON string per field, a subset of YAML.
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/
 const FIELD = /^(name|description): (".*")$/
 

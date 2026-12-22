@@ -1,12 +1,22 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import type { FileHandle } from "node:fs/promises"
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { RASTER_FORMATS } from "../../src/image-format"
-import { MAX_PREVIEW_BYTES, saveGeneratedImage } from "../../src/output-image"
+import { ImageBatchError, MAX_PREVIEW_BYTES, saveGeneratedImage, saveGeneratedImages } from "../../src/output-image"
+import type { ProviderImages } from "../../src/provider-images"
 import { inspectSvg } from "../../src/svg"
-import { ANIMATED_GIF_BUFFER, JPEG_BUFFER, PNG_BUFFER, pngChunk, SVG_BUFFER, solidPng, WEBP_BUFFER } from "./fixtures"
+import {
+  ANIMATED_GIF_BUFFER,
+  JPEG_BUFFER,
+  PNG_BUFFER,
+  pngChunk,
+  rejectionOf,
+  SVG_BUFFER,
+  solidPng,
+  WEBP_BUFFER,
+} from "./fixtures"
 
 let dir: string
 
@@ -19,7 +29,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-// Saving through both hosts, extension handling and refusals that create nothing are covered in imagegen.test.ts.
+// Saving through the host, extension handling and refusals that create nothing are covered in imagegen.test.ts.
 // These cases own how a file name is claimed and written.
 const save = (out: string, bytes: Uint8Array = PNG_BUFFER) => saveGeneratedImage(out, dir, bytes, RASTER_FORMATS)
 // Distinct PNG payloads: trailing bytes keep the header, so each is still a 1x1 PNG.
@@ -148,10 +158,74 @@ describe("saveGeneratedImage", () => {
     await chmod(dir, 0o700)
     expect(await readFile(savedPath)).toEqual(PNG_BUFFER.subarray(0, 8))
   })
+
+  // Cancellation while saving a provider's results stops before the next image but keeps what went wrong before it.
+  const saveAll = (images: ProviderImages["images"], signal: AbortSignal) =>
+    saveGeneratedImages("cat.png", dir, { images, report: "" }, RASTER_FORMATS, { signal })
+
+  test("keeps a failed removal that coincides with cancellation, with its index, path and the cancellation", async () => {
+    const controller = new AbortController()
+    const failure = new Error("disk full")
+    const failing = await failWrite(failure, async () => {
+      await chmod(dir, 0o500)
+      controller.abort(new Error("stopped by the user"))
+    })
+    const next = mock(() => PNG_BUFFER)
+
+    const error = await rejectionOf(saveAll([() => PNG_BUFFER, next], controller.signal)).finally(() =>
+      failing.mockRestore(),
+    )
+
+    const savedPath = path.join(dir, "cat.png")
+    expect(error).toBeInstanceOf(ImageBatchError)
+    expect((error as ImageBatchError).outputs).toEqual([])
+    expect(error.message).toContain(`Image 1: could not write ${savedPath}: disk full`)
+    expect(error.message).toContain("a partial file may remain there")
+    expect(error.message).toContain("Cancelled: stopped by the user")
+    expect(next).not.toHaveBeenCalled()
+    await chmod(dir, 0o700)
+    expect(await readdir(dir)).toEqual(["cat.png"])
+  })
+
+  test("keeps an earlier indexed failure when cancellation arrives before anything was saved", async () => {
+    const controller = new AbortController()
+    const next = mock(() => PNG_BUFFER)
+    const images = [
+      () => {
+        throw new Error("bad image data")
+      },
+      () => {
+        controller.abort(new Error("stopped by the user"))
+        return PNG_BUFFER
+      },
+      next,
+    ]
+
+    const error = await rejectionOf(saveAll(images, controller.signal))
+
+    expect(error).toBeInstanceOf(ImageBatchError)
+    expect(error.message).toContain("Image 1: bad image data")
+    expect(error.message).not.toContain("Image 2")
+    expect(error.message).toContain("Cancelled: stopped by the user")
+    expect(next).not.toHaveBeenCalled()
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  test("rejects with the unchanged cancellation reason when nothing was saved or failed", async () => {
+    const controller = new AbortController()
+    const cancellation = new Error("stopped by the user")
+    const load = () => {
+      controller.abort(cancellation)
+      return PNG_BUFFER
+    }
+
+    await expect(saveAll([load, load], controller.signal)).rejects.toBe(cancellation)
+    expect(await readdir(dir)).toEqual([])
+  })
 })
 
-// Whether a saved image can be attached inline. How each host returns it is covered in v1.test.ts and v2.test.ts.
-// The warning for a requested transparent background that is missing is covered through both hosts in
+// Whether a saved image can be attached inline. How OpenCode returns it is covered in v2.test.ts.
+// The warning for a requested transparent background that is missing is covered through the host in
 // imagegen.test.ts. These cases own the PNGs whose alpha the plugin cannot measure, which must not be reported opaque.
 describe("saveGeneratedImage transparency warning", () => {
   // The 8-byte signature and the 25-byte IHDR chunk come first in every PNG solidPng builds.
@@ -230,7 +304,7 @@ describe("saveGeneratedImage inline preview", () => {
 })
 
 // The SVG contract the OpenAI Images API documents: static vector content without scripts, external resources or
-// embedded rasters. Saving through both hosts, and that a refusal writes nothing, are covered in imagegen.test.ts.
+// embedded rasters. Saving through the host, and that a refusal writes nothing, are covered in imagegen.test.ts.
 const NS = 'xmlns="http://www.w3.org/2000/svg"'
 const svg = (body: string, root = `${NS} viewBox="0 0 10 5"`) => Buffer.from(`<svg ${root}>${body}</svg>`)
 

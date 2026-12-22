@@ -65,7 +65,7 @@ describe("OpenAI Images API backend request", () => {
 
     const result = await callApi(generateArgs({ prompt: "a mountain lake" }))
 
-    expect(Buffer.from(result)).toEqual(PNG_BUFFER)
+    expect(await result.images[0]()).toEqual(PNG_BUFFER)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe("https://api.openai.com/v1/images/generations")
@@ -114,6 +114,60 @@ describe("OpenAI Images API backend request", () => {
     expect(bodies.map(({ model, quality }) => ({ model, quality }))).toEqual([
       { model: "gpt-image-3-preview", quality: "xhigh" },
       { model: "gpt-image-2.6-sunburst", quality: "auto" },
+    ])
+  })
+
+  test("sends complexity and output_compression unchanged on both endpoints, including 0, and nothing when null", async () => {
+    const fetchMock = stubImage()
+    const base = { prompt: "a cat", size: "1536x864", quality: "auto", n: 1, stream: false }
+
+    await callApi(generateArgs({ output_format: "jpeg", output_compression: 0, complexity: "low" }))
+    await callEdit(
+      editArgs({ model: "gpt-image-2.6-flare", output_format: "webp", output_compression: 100, complexity: "high" }),
+      ["data:image/png;base64,AAA"],
+    )
+    await callApi(generateArgs({ output_compression: null, complexity: null }))
+    await callEdit(editArgs({ output_compression: null, complexity: null }), ["data:image/png;base64,AAA"])
+
+    const calls = fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(init.body as string)])
+    expect(calls).toEqual([
+      [
+        "https://api.openai.com/v1/images/generations",
+        {
+          ...base,
+          model: "gpt-image-2.6-sunburst",
+          background: "opaque",
+          output_format: "jpeg",
+          output_compression: 0,
+          complexity: "low",
+        },
+      ],
+      [
+        "https://api.openai.com/v1/images/edits",
+        {
+          ...base,
+          model: "gpt-image-2.6-flare",
+          background: "opaque",
+          output_format: "webp",
+          output_compression: 100,
+          complexity: "high",
+          images: [{ image_url: "data:image/png;base64,AAA" }],
+        },
+      ],
+      [
+        "https://api.openai.com/v1/images/generations",
+        { ...base, model: "gpt-image-2.6-sunburst", background: "opaque", output_format: "png" },
+      ],
+      [
+        "https://api.openai.com/v1/images/edits",
+        {
+          ...base,
+          model: "gpt-image-2.6-sunburst",
+          background: "opaque",
+          output_format: "png",
+          images: [{ image_url: "data:image/png;base64,AAA" }],
+        },
+      ],
     ])
   })
 
@@ -312,6 +366,76 @@ describe("OpenAI Images API backend arguments", () => {
     expect(schema.properties.frame_duration_ms.description).toContain("not a proven provider maximum")
     expect(schema.properties.svg_model.description).toContain("never guess one")
     expect(schema.properties.background.description).toContain("transparent needs output_format png or webp")
+  })
+
+  describe.each([
+    ["imagegen", openaiApiImagegen.schema, {}],
+    ["imageedit", openaiApiImageedit.schema, { images: ["ref.png"] }],
+  ] as const)("%s complexity and output_compression", (_name, schema, extra) => {
+    const check = (value: Record<string, unknown>) =>
+      schema.safeParse({ prompt: "p", out: "o.jpg", size: "1024x1024", ...extra, ...value })
+    const problem = (value: Record<string, unknown>) => {
+      const issue = check(value).error?.issues[0]
+      return issue && { path: issue.path.join("."), message: issue.message }
+    }
+
+    test("accepts each complexity level with the default and Flare models and compression 0 to 100 with jpeg or webp", () => {
+      for (const complexity of ["low", "medium", "high"]) {
+        expect(check({ complexity }).success).toBe(true)
+        expect(check({ complexity, model: "gpt-image-2.6-sunburst" }).success).toBe(true)
+        expect(check({ complexity, model: "gpt-image-2.6-flare" }).success).toBe(true)
+      }
+      for (const output_format of ["jpeg", "webp"]) {
+        for (const output_compression of [0, 55, 100]) {
+          expect(check({ output_format, output_compression }).success).toBe(true)
+        }
+      }
+    })
+
+    test.each([
+      ["complexity for another model", { complexity: "low", model: "gpt-image-2" }, "complexity", "documented only"],
+      ["an undocumented complexity", { complexity: "xhigh" }, "complexity", ""],
+      ["compression without an output format", { output_compression: 50 }, "output_compression", "jpeg or webp"],
+      ["compression with png", { output_format: "png", output_compression: 50 }, "output_compression", "jpeg or webp"],
+      ["compression below 0", { output_format: "jpeg", output_compression: -1 }, "output_compression", ""],
+      ["compression above 100", { output_format: "webp", output_compression: 101 }, "output_compression", ""],
+      ["fractional compression", { output_format: "jpeg", output_compression: 50.5 }, "output_compression", ""],
+    ])("rejects %s", (_case, value, path, message) => {
+      expect(problem(value)).toMatchObject({ path, message: expect.stringContaining(message) })
+    })
+  })
+
+  test.each(["gif", "svg"])("imagegen rejects output_compression with %s", (output_format) => {
+    const issue = parse({ size: "1024x1024", output_format, output_compression: 50 }).error?.issues[0]
+    expect(issue?.path).toEqual(["output_compression"])
+  })
+
+  test.each([
+    { complexity: "low", model: "gpt-image-2" },
+    { output_format: "jpeg", output_compression: 101 },
+  ])("refuses an invalid control before any request: %o", async (value) => {
+    const fetchMock = stubImage()
+
+    await expect(runImagegen(key, generateArgs(value as Partial<GenerateArgs>))).rejects.toThrow()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test("tool descriptions name the advanced controls, their limits and exact-ID lookup", () => {
+    for (const description of [openaiApiImagegen.description, openaiApiImageedit.description]) {
+      for (const term of [
+        "transparent",
+        "inpainting mask",
+        "output_compression 0 to 100 for jpeg or webp",
+        "complexity low, medium or high for gpt-image-2.6-sunburst (the default) or gpt-image-2.6-flare only",
+        "separate from quality",
+        "imagegen_models model set to that ID",
+      ]) {
+        expect(description).toContain(term)
+      }
+    }
+    expect(openaiApiImagegen.description).toContain("gif (animated, frame_count 2 to 16")
+    expect(openaiApiImagegen.description).toContain("svg (static vector")
   })
 
   test("reports only the saved image in the result text, even with an explicit model and quality", async () => {

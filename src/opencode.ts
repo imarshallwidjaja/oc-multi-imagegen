@@ -10,6 +10,7 @@ import {
   type GenerationToolSpec,
   RASTER_MEDIUM,
 } from "./imagegen"
+import { decodeImage, type ProviderImages, providerReport } from "./provider-images"
 import {
   GENERATION_MOVED_ARGUMENTS,
   IMAGEEDIT_TOOL,
@@ -24,12 +25,8 @@ import {
 } from "./schema"
 import type { Backend } from "./types"
 
-// OpenCode 2's own image generation: the host runs the request with one of the image models its connected providers
-// offer, through ctx.experimental.generate.image, and lists them through ctx.model.list. OpenCode 1 has neither, so
-// this backend runs only on OpenCode 2.
-
 const OUTPUT_FORMATS = RASTER_FORMATS
-const MAX_REFERENCE_IMAGES = 8
+const MAX_REFERENCE_IMAGES = 16
 const REFERENCE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const
 const MAX_REFERENCE_BYTES = 20 * 1024 * 1024
 
@@ -47,6 +44,9 @@ const MODEL_FORMAT = "providerID/modelID or providerID/modelID#variant"
 // slashes (openrouter/black-forest-labs/flux-2-pro#hd). Like OpenCode's own model references, "#" appears at most
 // once and only after the provider ID.
 function parseModelRef(raw: string): ModelRef {
+  // Permission patterns treat "*" and "?" as wildcards and normalize backslashes to slashes.
+  if (/[*?\\]/.test(raw))
+    throw new Error(`Model permissions require an exact model without wildcards or backslashes. Use ${MODEL_FORMAT}.`)
   const slash = raw.indexOf("/")
   if (slash < 0) throw new Error(`Model "${raw}" has no provider. Use ${MODEL_FORMAT}.`)
   const providerID = raw.slice(0, slash)
@@ -150,14 +150,10 @@ type EditArgs = z.output<typeof editSchema>
 
 // Checks the requested model against the host's model catalog before anything is generated:
 // it must be an enabled image model, the variant must exist, and an edit needs a model that accepts input images.
-async function catalogModel(
-  credential: HostCredential,
-  raw: string,
-  operation: "generate" | "edit",
-  signal: AbortSignal,
-) {
-  const ref = parseModelRef(raw)
+async function authorizeModel(credential: HostCredential, args: GenerateArgs | EditArgs, signal: AbortSignal) {
+  const ref = parseModelRef(args.model)
   const models = (await credential.listImageModels(signal)).filter(isEnabledImageModel)
+  signal.throwIfAborted()
   const model = models.find((candidate) => candidate.providerID === ref.providerID && candidate.id === ref.id)
   if (!model) {
     throw new Error(
@@ -172,7 +168,7 @@ async function catalogModel(
         : `${refOf(model)} has no variants; omit "#${ref.variant}".`,
     )
   }
-  if (operation === "edit" && !acceptsInputImages(model)) {
+  if ("images" in args && !acceptsInputImages(model)) {
     const capable = models.filter(acceptsInputImages).slice(0, 3).map(refOf)
     throw new Error(
       capable.length
@@ -180,7 +176,7 @@ async function catalogModel(
         : `${refOf(model)} does not accept input images, and no enabled image model in OpenCode does.`,
     )
   }
-  return ref
+  await credential.authorizeModel(args.model)
 }
 
 // "data:<mime>;base64,<data>", as readReferenceImages encodes each reference.
@@ -193,13 +189,10 @@ function referenceImage(dataUrl: string) {
 async function generate(
   credential: HostCredential,
   args: GenerateArgs | EditArgs,
-  operation: "generate" | "edit",
   references: string[],
   signal: AbortSignal,
-): Promise<Uint8Array> {
-  const model = await catalogModel(credential, args.model, operation, signal)
-  // OpenCode 2.3.2 ignores the signal passed to model.list, so a cancelled call must stop before a billable generation.
-  signal.throwIfAborted()
+): Promise<ProviderImages> {
+  const model = parseModelRef(args.model)
   const images = references.length ? references.map(referenceImage) : undefined
   const result = await credential.generateImage(
     {
@@ -213,21 +206,26 @@ async function generate(
     },
     signal,
   )
-  const data = result?.images?.[0]?.data
-  if (typeof data !== "string" || data === "") {
-    throw new Error(`OpenCode returned no image for ${model.providerID}/${model.id}.`)
+  signal.throwIfAborted()
+  const missing = `OpenCode returned no image for ${model.providerID}/${model.id}.`
+  const report = providerReport(result?.native?.[model.providerID] ?? result?.native, result?.warnings)
+  if (!Array.isArray(result?.images) || !result.images.length)
+    throw new Error(report ? `${missing} ${report}` : missing)
+  const invalid = result.images.length === 1 ? missing : "Missing or invalid OpenCode image data."
+  return {
+    images: result.images.map((item) => () => decodeImage(item?.data, invalid)),
+    report,
   }
-  return Buffer.from(data, "base64")
 }
 
-function resultNote(args: GenerateArgs | EditArgs) {
+function resultNote(args: GenerateArgs | EditArgs, report?: string) {
   const requested = [
     args.aspect ? `aspect ${args.aspect}` : undefined,
     args.resolution ? `resolution ${args.resolution}` : undefined,
   ].filter(Boolean)
-  return requested.length
-    ? `Requested ${requested.join(" and ")}; OpenCode does not report what the provider applied, so only the pixel dimensions above are verified.`
-    : undefined
+  if (!requested.length) return undefined
+  if (report) return `Requested ${requested.join(" and ")}; check the saved pixel dimensions.`
+  return `Requested ${requested.join(" and ")}; OpenCode does not report what the provider applied, so only the pixel dimensions above are verified.`
 }
 
 const SUBJECT = "an OpenCode-connected image model"
@@ -235,7 +233,8 @@ const DISCOVERY = `Call ${MODELS_TOOL} first and pass a providerID/modelID it li
 const NO_REPEAT = "Do not repeat a rejected call unchanged."
 const ASPECT_DETAIL =
   "Set the shape with aspect and resolution, not size; they are requests, so check the returned dimensions when they matter."
-const ONE_IMAGE = "Each call makes one image."
+const NATIVE_CALL =
+  "Await this plugin call. It versions existing files with -vN and asks for generate_image permission on the exact model and variant. It runs separately from the built-in generate_image tool."
 
 export const opencodeImagegen = {
   operation: "generate",
@@ -244,13 +243,14 @@ export const opencodeImagegen = {
     discovery: DISCOVERY,
     requires: "Uses the model's OpenCode provider connection; the prompt is sent to it.",
     critical: NO_REPEAT,
-    details: [RASTER_MEDIUM, ASPECT_DETAIL, ONE_IMAGE],
+    details: [NATIVE_CALL, RASTER_MEDIUM, ASPECT_DETAIL],
   }),
   schema: generateSchema,
   credential: opencodeCredential,
   outputFormats: OUTPUT_FORMATS,
   resultNote,
-  request: (credential, args, signal) => generate(credential, args, "generate", [], signal),
+  authorize: authorizeModel,
+  request: (credential, args, signal) => generate(credential, args, [], signal),
 } satisfies GenerationToolSpec<typeof generateSchema, typeof opencodeCredential>
 
 export const opencodeImageedit = {
@@ -260,14 +260,15 @@ export const opencodeImageedit = {
     discovery: `Call ${MODELS_TOOL} first and pass a model it marks edit: yes.`,
     requires: "Uses the model's OpenCode provider connection; the prompt and images are sent to it.",
     critical: NO_REPEAT,
-    details: [ASPECT_DETAIL, ONE_IMAGE],
+    details: [NATIVE_CALL, ASPECT_DETAIL],
   }),
   schema: editSchema,
   credential: opencodeCredential,
   outputFormats: OUTPUT_FORMATS,
   referenceRules: () => ({ mimeTypes: REFERENCE_MIME_TYPES, maxBytes: MAX_REFERENCE_BYTES }),
   resultNote,
-  request: (credential, args, references, signal) => generate(credential, args, "edit", references, signal),
+  authorize: authorizeModel,
+  request: generate,
 } satisfies EditToolSpec<typeof editSchema, typeof opencodeCredential>
 
 const modelsSchema = z

@@ -26,8 +26,8 @@ describe("package entry points", () => {
 const sha256 = (file: string) => new Bun.CryptoHasher("sha256").update(readFileSync(file)).digest("hex")
 
 // What a consumer loads, run in a separate Node process from a project that has only the package and its runtime
-// dependencies installed: the package name, ./server and the `main` file must be one module, both host entry points
-// must be there, and OpenCode 1's config hook must point at the installed skills directory. `sdks` lists the file each
+// dependencies installed: the package name, ./server and the `main` file must be one module, and setup must
+// register the installed skill and tools. `sdks` lists the file each
 // OpenCode SDK resolves to for an import from the installed package's main module, where the package's imports
 // resolve: a copy in the package's node_modules or in any directory above it counts. SDK_PROBE runs
 // import.meta.resolve from a module beside the main file, since import.meta.resolve resolves from its own module.
@@ -51,9 +51,12 @@ const packageDir = path.resolve("node_modules/oc-multi-imagegen")
 const manifest = JSON.parse(await readFile(path.join(packageDir, "package.json"), "utf-8"))
 const mainPath = path.join(packageDir, manifest.main)
 const main = (await import(pathToFileURL(mainPath).href)).default
-const hooks = await root.server({})
-const config = { skills: { paths: ["/existing"] } }
-await hooks.config(config)
+const skills = []
+const tools = []
+await server.setup({
+  skill: { transform: callback => callback({ get: () => undefined, add: skill => skills.push(skill) }) },
+  tool: { transform: callback => callback({ namespace() {}, add: tool => tools.push(tool.name) }) },
+})
 const probe = path.join(path.dirname(mainPath), "sdk-probe.mjs")
 await writeFile(probe, ${JSON.stringify(SDK_PROBE)})
 const { sdks } = await import(pathToFileURL(probe).href)
@@ -61,9 +64,9 @@ console.log(JSON.stringify({
   packageDir,
   id: root.id,
   sameModule: root === server && root === main,
-  hosts: [typeof root.server, typeof root.setup],
-  tools: Object.keys(hooks.tool),
-  skillPaths: config.skills.paths,
+  entrypoints: Object.keys(root).sort(),
+  tools,
+  skills: skills.map(({ id, path, content }) => ({ id, path, loaded: !!content.trim() })),
   sdks: sdks.map((url) => path.relative(packageDir, fileURLToPath(url))),
 }))
 `
@@ -83,7 +86,7 @@ describe("published package", () => {
       const packageDir = path.join(consumer, "node_modules", "oc-multi-imagegen")
       const { build } = await installPackage(staging, packageDir)
       expect(existsSync(path.join(packageDir, "skills", SKILL_NAME, "SKILL.md"))).toBe(true)
-      // The installed entry points are the staged bytes: the build both host entry points load, and ./server.
+      // The installed entry points are the staged bytes.
       expect(sha256(path.join(packageDir, "dist", "index.js"))).toBe(sha256(build))
       expect(sha256(path.join(packageDir, "server.js"))).toBe(sha256(path.join(staging, "source", "server.js")))
 
@@ -100,9 +103,9 @@ describe("published package", () => {
         packageDir,
         id: "oc-multi-imagegen",
         sameModule: true,
-        hosts: ["function", "function"],
+        entrypoints: ["id", "setup"],
         tools: ["imagegen", "imageedit"],
-        skillPaths: ["/existing", path.join(packageDir, "skills")],
+        skills: [{ id: SKILL_NAME, path: path.join(packageDir, "skills", SKILL_NAME, "SKILL.md"), loaded: true }],
         sdks: [],
       })
 

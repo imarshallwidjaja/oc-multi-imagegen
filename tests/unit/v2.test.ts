@@ -6,7 +6,7 @@ import { z } from "zod"
 import { selectBackends } from "../../src/backend"
 import { MAX_PREVIEW_BYTES } from "../../src/output-image"
 import { loadPackagedSkill, SKILL_FILE } from "../../src/skill"
-import { isolateEnvironment, PNG_BASE64, PNG_BUFFER } from "./fixtures"
+import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, SVG_BUFFER, WEBP_BUFFER } from "./fixtures"
 import {
   CHATGPT_BROWSER_CREDENTIAL,
   ENVIRONMENT_KEY,
@@ -22,11 +22,6 @@ const originalFetch = globalThis.fetch
 let dir: string
 
 beforeEach(async () => {
-  // A valid OpenCode 1 credential must never be used by the OpenCode 2 adapter.
-  process.env.OPENCODE_AUTH_CONTENT = JSON.stringify({
-    openai: { type: "oauth", access: "legacy-token" },
-    "openai-images": { type: "api", key: "legacy-images-key" },
-  })
   dir = await mkdtemp(path.join(os.tmpdir(), "v2-"))
 })
 
@@ -90,6 +85,7 @@ describe("OpenCode 2 tool registration", () => {
     expect(schema.properties.out.type).toBe("string")
     expect(schema.properties.versioned.type).toBe("boolean")
     expect(schema.properties.message.type).toBe("string")
+    expect(schema.properties.outputs?.type).toBe("array")
   })
 
   test("the host-validated input keeps null optional arguments", async () => {
@@ -334,6 +330,39 @@ describe("OpenCode 2 execution", () => {
     expect(tool.output.safeParse(result.output).success).toBe(true)
   })
 
+  test("reports all paths and collision flags in output, keeping metadata and preview primary-only", async () => {
+    const data = [PNG_BUFFER, JPEG_BUFFER, WEBP_BUFFER].map((bytes) => ({ b64_json: bytes.toString("base64") }))
+    globalThis.fetch = mock(async () => Response.json({ data })) as unknown as typeof fetch
+    const { run, tool } = await loadV2Tool({ directory: dir })
+    for (const name of ["cat.png", "cat-1.jpg"]) await Bun.write(path.join(dir, name), "keep")
+    const result = await run({ ...args, preview: true })
+    const primary = { out: path.join(dir, "cat-v2.png"), versioned: true }
+    const outputs = [
+      primary,
+      { out: path.join(dir, "cat-1-v2.jpg"), versioned: true },
+      { out: path.join(dir, "cat-2.webp"), versioned: false },
+    ]
+    expect(result.output).toEqual({ ...primary, outputs, message: expect.any(String) })
+    expect(tool.output.parse(result.output)).toEqual(result.output)
+    expect(result.metadata).toEqual(primary)
+    expect(result.content).toEqual([
+      { type: "text", text: result.output.message },
+      { type: "file", mime: "image/png", uri: `data:image/png;base64,${PNG_BASE64}`, name: "cat-v2.png" },
+    ])
+    for (const { out } of outputs) expect(result.output.message).toContain(out)
+    for (const name of ["cat.png", "cat-1.jpg"]) expect(await readFile(path.join(dir, name), "utf8")).toBe("keep")
+  })
+
+  test("does not substitute a later preview when the primary is SVG", async () => {
+    const data = [SVG_BUFFER, PNG_BUFFER].map((bytes) => ({ b64_json: bytes.toString("base64") }))
+    globalThis.fetch = mock(async () => Response.json({ data })) as unknown as typeof fetch
+    const { run } = await loadV2Tool({ directory: dir, backend: "openai-api" })
+    const result = await run({ ...args, preview: true, out: "cat.v1" })
+    expect(result.output.message).toContain("cat.v1-1.png")
+    expect(result.output.message).toContain("SVG cannot be attached inline")
+    expect(result.content).toBe(result.output.message)
+  })
+
   test("returns the report as text alone when the image is too large to attach", async () => {
     const large = Buffer.concat([PNG_BUFFER, Buffer.alloc(MAX_PREVIEW_BYTES)])
     globalThis.fetch = mock(
@@ -540,22 +569,19 @@ describe("OpenCode 2 credentials", () => {
       'Unsupported OpenAI sign-in method "something-new"',
     ],
   ]
-  test.each(rejected)(
-    "fails with a sign-in hint for %s and never falls back to OpenCode 1 credentials",
-    async (_name, options, message) => {
-      const fetchMock = stubFetch()
-      const { run } = await loadV2Tool({ directory: dir, ...options })
+  test.each(rejected)("fails with a sign-in hint for %s without sending a request", async (_name, options, message) => {
+    const fetchMock = stubFetch()
+    const { run } = await loadV2Tool({ directory: dir, ...options })
 
-      const error = await run(args).then(
-        () => new Error("the call did not fail"),
-        (caught: Error) => caught,
-      )
+    const error = await run(args).then(
+      () => new Error("the call did not fail"),
+      (caught: Error) => caught,
+    )
 
-      expect(error.message).toContain(message)
-      expect(error.message).toContain("Codex browser or Codex device code")
-      expect(fetchMock).not.toHaveBeenCalled()
-    },
-  )
+    expect(error.message).toContain(message)
+    expect(error.message).toContain("Codex browser or Codex device code")
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 
   test.each([
     ["active", new Error("connection store unavailable")],
@@ -601,7 +627,7 @@ describe.each(keyFlavours)("OpenCode 2 image API key of the $backend backend", (
     expect(fetchMock.mock.calls[0][0]).toBe(operation.url)
   })
 
-  test("never falls back to the OpenAI sign-in or to OpenCode 1 credentials", async () => {
+  test("never falls back to the OpenAI sign-in", async () => {
     const fetchMock = stubFetch()
     const loaded = await runWith({ integrations: { [flavour.provider]: { connection: undefined } } })
 

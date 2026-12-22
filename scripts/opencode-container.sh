@@ -1,40 +1,24 @@
 #!/usr/bin/env bash
-# Runs OpenCode 1 or 2 in a container with this checkout's packed plugin, for ad-hoc qualitative checks.
-# Needs a source checkout, Linux with GNU coreutils (timeout, stat), git, tar, Docker, Bun, npm and Bash 4.4 or newer.
-# Usage and expected results: docs/container-testing.md.
-#
-#   export OC_SANDBOX=$(scripts/opencode-container.sh init)     one new private sandbox per attempt
-#   scripts/opencode-container.sh pack                          build and npm pack a copy of the checkout in the sandbox,
-#                                                               extract, install runtime deps
-#   scripts/opencode-container.sh prepare <host> [allow|tool-only|ask] [codex|openai-api]  the backend the container's
-#                                                               OC_MULTI_IMAGEGEN_BACKEND selects (codex: not set)
-#   scripts/opencode-container.sh seed <host> [min-hours]       credential seed (v1, v2); v1-floor needs none
-#                                                               OC_IMAGE_KEY_ENV_FILE=<dotenv file> makes its OPENAI_API_KEY the
-#                                                               container's OC_MULTI_IMAGEGEN_OPENAI_API_KEY (run, cases)
-#   scripts/opencode-container.sh run <host> <name> -- <opencode args>
-#   scripts/opencode-container.sh tools <host>                  tool ids (v1 and v1-floor only; no model)
-#   scripts/opencode-container.sh skills <host>                 skills the host registered (no model)
-#   scripts/opencode-container.sh backend <host> <backend>      the sign-in and tools a host registered for the backend (no model)
-#   scripts/opencode-container.sh lifecycle v2                  skill update and removal on a running server (no model)
-#   OC_MODEL=... scripts/opencode-container.sh cases <host> [smoke|formats]  four image cases; one generation and one edit; or SVG and GIF
-#   scripts/opencode-container.sh clean                         remove credentials and session state
-#
-# <host> is v1, v1-floor or v2. Each host gets its own HOME and XDG directories under $OC_SANDBOX.
-# OC_TIMEOUT (a positive number of seconds, default 300) bounds each container. A container is stopped on
-# timeout, on interrupt (Ctrl-C or SIGTERM) and on failure before the script returns; only the container it
-# started (tracked by its --cidfile) is ever stopped. Exit status 124 means OC_TIMEOUT stopped a container.
-# When Docker cannot confirm that the container is gone, the script prints its id, exits nonzero, runs no
-# further container, and keeps the seed directory the container may still read.
+# Run OpenCode 2.6.6 with a packed checkout. See docs/container-testing.md for prerequisites and review steps.
+#   export OC_SANDBOX=$(scripts/opencode-container.sh init)
+#   scripts/opencode-container.sh pack
+#   scripts/opencode-container.sh prepare v2 [allow|tool-only|ask] [codex|openai-api]
+#   scripts/opencode-container.sh skills v2
+#   scripts/opencode-container.sh backend v2 <codex|openai-api>
+#   scripts/opencode-container.sh lifecycle v2   (separate sandbox; edits its package)
+#   scripts/opencode-container.sh login v2 [openai|openai-images]   (interactive; keep the terminal private)
+#   scripts/opencode-container.sh run v2 <name> -- <run|models|serve|--version> [args...]
+#   OC_MODEL=... scripts/opencode-container.sh cases v2 [full|smoke|formats]
+#   scripts/opencode-container.sh clean
+# OC_TIMEOUT bounds each container in seconds (default 300). Run one command at a time, in the foreground.
 set -euo pipefail
 umask 077
 exec 3>&2 # lifecycle warnings go here, so they reach the terminal even while a case's stderr is logged to a file
 
-# Pinned by digest; the tag in each comment is what the digest resolved to when the runbook was validated.
-V1_IMAGE=ghcr.io/anomalyco/opencode@sha256:6ebc13097f2381301220abe9d1b2a54f50cd1603a910dc1c66e93d8f2c4e8ebb      # 1.19.3
-V1_FLOOR_IMAGE=ghcr.io/anomalyco/opencode@sha256:ecc3bf96ee55dad226d9cde50d79aaa8a1215c47860c0fcdc71570461bf438b8 # 1.18.29
-V2_IMAGE=ghcr.io/anomalyco/opencode@sha256:be07cc4afd6d668d91b77accf1bc4338c87b39fbacc0a61666eb003781015f5a      # 2.3.2
+V2_IMAGE=ghcr.io/anomalyco/opencode@sha256:26b99bad81464381a53abfc5abc4e958432b6e28479a7fd8bf916099cd303263 # 2.6.6
 
-MARKER=.oc-multi-imagegen-sandbox
+# Only accept sandboxes initialized for independent sign-in.
+MARKER=.oc-multi-imagegen-v2-sandbox
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 timeout_s=${OC_TIMEOUT:-300}
 case $timeout_s in '' | *[!0-9]*) echo "OC_TIMEOUT must be a positive whole number of seconds" >&2; exit 2 ;; esac
@@ -42,15 +26,6 @@ case $timeout_s in '' | *[!0-9]*) echo "OC_TIMEOUT must be a positive whole numb
 [ -n "${timeout_s//0/}" ] || { echo "OC_TIMEOUT must be a positive whole number of seconds" >&2; exit 2; }
 
 die() { echo "$*" >&2; exit 2; }
-
-image_of() {
-  case $1 in
-    v1) echo "$V1_IMAGE" ;;
-    v1-floor) echo "$V1_FLOOR_IMAGE" ;;
-    v2) echo "$V2_IMAGE" ;;
-    *) die "Unknown host '$1'; use v1, v1-floor or v2" ;;
-  esac
-}
 
 # Succeeds when the canonical path $1 is neither inside nor above this checkout or the repository it belongs to
 # (a worktree sits inside its main repository).
@@ -75,13 +50,17 @@ use_sandbox() {
   if [ ! -f "$sandbox/$MARKER" ] || [ -L "$sandbox/$MARKER" ] || [ "$(stat -c '%u %a' "$sandbox")" != "$(id -u) 700" ]; then
     die "$sandbox is not a private sandbox made by '$0 init'; refusing to use it"
   fi
+  local entry
+  for entry in cid logs pack pkg pkg/package v2 v2/{home,config,config/opencode,config/opencode/opencode.json,data,state,cache,work,backend}; do
+    [ ! -L "$sandbox/$entry" ] || die "Refusing a symbolic link at $sandbox/$entry"
+  done
 }
 
 # Container lifecycle. The helper owns one container at a time, identified by the id docker writes to
 # --cidfile after it creates it. A name collision therefore leaves nothing to stop, and another container is
 # never touched. `unsettled` holds the id of a container that could not be confirmed gone: every later
-# container_run then fails, and the seed directory is kept because that container may still read it.
-child='' cidfile='' cname='' seeddir='' unsettled=''
+# container_run then fails.
+child='' cidfile='' cname='' unsettled=''
 stop_owned() {
   [ -n "$cidfile" ] && [ -s "$cidfile" ] || return 0
   local id ids i
@@ -103,13 +82,7 @@ cleanup() {
   if [ -n "$child" ]; then
     stop_owned || true # the failure is recorded in $unsettled
     kill "$child" 2>/dev/null || true
-    wait "$child" 2>/dev/null || true # docker has settled before anything below runs
-  fi
-  [ -n "$seeddir" ] || return 0
-  if [ -n "$unsettled" ]; then
-    echo "Kept $seeddir because container $unsettled may still read it; delete it yourself once that container is gone." >&3
-  else
-    rm -rf "$seeddir"
+    wait "$child" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
@@ -127,7 +100,12 @@ container_run() {
     return 1
   fi
   local rc=0 started=$SECONDS
-  timeout --kill-after=2 "$timeout_s" docker "${ARGS[@]}" &
+  if [ "${1:-}" = interactive ]; then
+    # Keep Docker in the terminal's process group and restore stdin for this asynchronous child.
+    timeout --foreground --kill-after=2 "$timeout_s" docker "${ARGS[@]}" <&4 &
+  else
+    timeout --kill-after=2 "$timeout_s" docker "${ARGS[@]}" &
+  fi
   child=$!
   wait "$child" 2>/dev/null || rc=$? # 2>/dev/null: bash would otherwise print "Killed" for a timed-out docker
   stop_owned || true
@@ -140,42 +118,29 @@ container_run() {
   return "$rc"
 }
 
-# Everything the container sees: its own home and XDG directories, the plugin package read-only, and an
-# explicit environment. The host's HOME, credentials and environment never reach it.
+# Only the lifecycle probe needs to edit the sandbox's package.
 base_args() {
-  local host=$1 name=$2
+  local name=$1 dir backend_id mount=/pluginpkg:ro
+  [ "$cmd" != lifecycle ] || mount=/pluginpkg
   case $name in '' | *[!A-Za-z0-9_-]*) die "Run names use letters, digits, '_' and '-'" ;; esac
   # Docker creates a missing bind-mount source as root, which this user could not then clean up.
-  for dir in "$host"/{home,config,data,state,cache,work} pkg/package; do
-    [ -d "$sandbox/$dir" ] || die "$sandbox/$dir is missing; run 'pack' and 'prepare $host' first"
+  for dir in v2/{home,config,data,state,cache,work} pkg/package; do
+    [ -d "$sandbox/$dir" ] || die "$sandbox/$dir is missing; run 'pack' and 'prepare v2' first"
   done
-  cname=ocimg-$host-$name-$$-$RANDOM
+  cname=ocimg-v2-$name-$$-$RANDOM
   cidfile=$sandbox/cid/$cname
   ARGS=(run --rm --name "$cname" --cidfile "$cidfile" --label "ocimg.sandbox=$sandbox"
     --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 3g
     -e HOME=/home/oc -e XDG_CONFIG_HOME=/xdg/config -e XDG_DATA_HOME=/xdg/data
     -e XDG_STATE_HOME=/xdg/state -e XDG_CACHE_HOME=/xdg/cache)
-  if [ "$host" = v2 ]; then
-    # OpenCode 2 must take the credential from its own connection store. A non-secret decoy shows the plugin
-    # does not read OPENCODE_AUTH_CONTENT, the OpenCode 1 source; the generation calls still succeed.
-    ARGS+=(-e 'OPENCODE_AUTH_CONTENT={"openai":{"type":"oauth","access":"NONSECRET-DECOY","refresh":"NONSECRET-DECOY","expires":4102444800000}}')
-  fi
-  # The one setting `prepare` records for the host: the backend, which the plugin reads from its own environment.
-  # Nothing else of the caller's environment is forwarded.
-  if [ -f "$sandbox/$host/backend" ]; then
-    backend_id=$(<"$sandbox/$host/backend")
-    case $backend_id in *[!A-Za-z0-9_-]*) die "$sandbox/$host/backend holds an unusable backend id" ;; esac
+  if [ -f "$sandbox/v2/backend" ]; then
+    backend_id=$(<"$sandbox/v2/backend")
+    case $backend_id in *[!A-Za-z0-9_-]*) die "$sandbox/v2/backend holds an unusable backend id" ;; esac
     ARGS+=(-e "OC_MULTI_IMAGEGEN_BACKEND=$backend_id")
   fi
-  ARGS+=(-v "$sandbox/$host/home:/home/oc" -v "$sandbox/$host/config:/xdg/config" -v "$sandbox/$host/data:/xdg/data"
-    -v "$sandbox/$host/state:/xdg/state" -v "$sandbox/$host/cache:/xdg/cache" -v "$sandbox/$host/work:/work"
-    -v "$sandbox/pkg/package:/pluginpkg:ro" -w /work)
-}
-
-# Hands the Docker env file that `seed` wrote (OC_MULTI_IMAGEGEN_OPENAI_API_KEY) to a container that may generate
-# images. Docker reads the private file on the host, so the key is never a command-line argument.
-forward_image_key() {
-  [ ! -f "$sandbox/$1/image-key.env" ] || ARGS+=(--env-file "$sandbox/$1/image-key.env")
+  ARGS+=(-v "$sandbox/v2/home:/home/oc" -v "$sandbox/v2/config:/xdg/config" -v "$sandbox/v2/data:/xdg/data"
+    -v "$sandbox/v2/state:/xdg/state" -v "$sandbox/v2/cache:/xdg/cache" -v "$sandbox/v2/work:/work"
+    -v "$sandbox/pkg/package:$mount" -w /work)
 }
 
 # Generic requests: they name neither the tool nor the skill, so a run shows whether the agent finds both itself.
@@ -199,11 +164,26 @@ case_prompt() {
   esac
 }
 
+# The file a case must save because a later case edits it. A zero exit does not show that the agent saved anything.
+case_reference() {
+  case $1 in
+    A) echo lighthouse.png ;;
+    G) echo smoke-generate.png ;;
+  esac
+}
+
 # Sourced, the helper defines its functions and runs no command; the unit tests drive container_run that way.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
+case $cmd in
+  prepare | login | run | skills | lifecycle | backend | cases)
+    [ "${1:-}" = v2 ] || die "Specify v2 for OpenCode 2.6.6"
+    shift
+    use_sandbox
+    ;;
+esac
 case $cmd in
   init)
     # A new private directory per attempt keeps credentials, work files and logs from one attempt out of the next.
@@ -239,39 +219,25 @@ case $cmd in
     ;;
 
   prepare)
-    # allow: the plugin's tools, its skill and reading the image formats it can save (to look at results) are
-    # permitted. tool-only: the plugin's tools alone, so the skill is denied. ask: the plugin's tools ask and nothing
-    # else is permitted. The tools are imagegen and imageedit on both backends, and imagegen_models, which only the
-    # openai-api backend registers.
-    # Only v2 allow permits execute, so a default OpenCode 2 run calls the tools through Code Mode. tool-only and ask
-    # leave it denied: OpenCode 2 then offers the tools directly, which tool-only exercises and the ask probe needs.
-    # Everything else is denied, so the agent has no shell and cannot read the credential.
-    # The optional backend is recorded for the host and reaches its containers as OC_MULTI_IMAGEGEN_BACKEND (base_args):
-    # codex, the plugin's default, sets nothing; openai-api selects the official API. The plugin entries stay plain.
-    host=${1:?host}; perm=${2:-allow}; backend=${3:-codex}
-    image_of "$host" >/dev/null
+    # Denying execute exposes plugin tools directly. Only allow enables Code Mode and the skill.
+    perm=${1:-allow}; backend=${2:-codex}
     case $perm in allow | tool-only | ask) ;; *) die "Permission must be allow, tool-only or ask" ;; esac
     case $backend in codex | openai-api) ;; *) die "Backend must be codex or openai-api" ;; esac
-    use_sandbox
-    mkdir -p "$sandbox/$host"/{home,config/opencode,data/opencode,state,cache,work}
-    if [ "$backend" = codex ]; then rm -f "$sandbox/$host/backend"; else echo "$backend" >"$sandbox/$host/backend"; fi
+    mkdir -p "$sandbox/v2"/{home,config/opencode,data/opencode,state,cache,work}
+    if [ "$backend" = codex ]; then rm -f "$sandbox/v2/backend"; else echo "$backend" >"$sandbox/v2/backend"; fi
     tool_effect=$perm
     [ "$perm" != tool-only ] || tool_effect=allow
     extra=''
-    # The extensions of every format the plugin can save; the credential file has none of them.
-    readable="png jpg jpeg webp gif svg"
-    if [ "$host" = v2 ]; then
-      if [ "$perm" = allow ]; then
-        extra=',
+    if [ "$perm" = allow ]; then
+      extra=',
     { "action": "execute", "resource": "*", "effect": "allow" },
     { "action": "skill", "resource": "oc-multi-imagegen", "effect": "allow" }'
-        for ext in $readable; do
-          extra="$extra,
+      for ext in png jpg jpeg webp gif svg; do
+        extra="$extra,
     { \"action\": \"read\", \"resource\": \"*.$ext\", \"effect\": \"allow\" }"
-        done
-      fi
-      # update and share are OpenCode 2's own settings; the run needs neither the updater nor sharing.
-      cat >"$sandbox/$host/config/opencode/opencode.json" <<EOF
+      done
+    fi
+    cat >"$sandbox/v2/config/opencode/opencode.json" <<EOF
 {
   "\$schema": "https://opencode.ai/config.json",
   "plugins": ["/pluginpkg"],
@@ -285,153 +251,80 @@ case $cmd in
   "share": "disabled"
 }
 EOF
-    else
-      if [ "$perm" = allow ]; then
-        reads=''
-        for ext in $readable; do reads="$reads, \"*.$ext\": \"allow\""; done
-        extra=", \"skill\": { \"*\": \"deny\", \"oc-multi-imagegen\": \"allow\" }, \"read\": { \"*\": \"deny\"$reads }"
-      fi
-      cat >"$sandbox/$host/config/opencode/opencode.json" <<EOF
-{
-  "\$schema": "https://opencode.ai/config.json",
-  "plugin": ["file:///pluginpkg"],
-  "permission": { "*": "deny", "imagegen": "$tool_effect", "imageedit": "$tool_effect", "imagegen_models": "$tool_effect"$extra },
-  "autoupdate": false,
-  "share": "disabled"
-}
-EOF
-    fi
     ;;
 
-  seed)
-    host=${1:?host}
-    image_of "$host" >/dev/null
-    use_sandbox
-    hours=()
-    [ -z "${2:-}" ] || hours=(--min-hours "$2")
-    # OC_IMAGE_KEY_ENV_FILE names a dotenv file whose OPENAI_API_KEY becomes OC_MULTI_IMAGEGEN_OPENAI_API_KEY in the
-    # host's containers, through a private Docker env file in the sandbox that `clean` removes. Only the path travels
-    # through this script; the seed script reads the key. The host's own store gets a synthetic saved key instead.
-    imagekey=()
-    [ -z "${OC_IMAGE_KEY_ENV_FILE:-}" ] || imagekey=(--image-key-env-file "$OC_IMAGE_KEY_ENV_FILE" --image-key-env-out "$sandbox/$host/image-key.env")
-    if [ "$host" = v2 ]; then
-      # A new private directory per invocation, so cleanup() removes only what this run made. It exists only
-      # while the import runs; cleanup() removes it however this command ends, unless the container may still read it.
-      seeddir=$(mktemp -d "$sandbox/seed.XXXXXX")
-      (cd "$repo" && bun scripts/seed-container-auth.ts --host v2 --out "$seeddir/import.json" ${hours[@]+"${hours[@]}"} ${imagekey[@]+"${imagekey[@]}"})
-      base_args v2 seed-import
-      ARGS+=(-v "$seeddir:/seed:ro" "$V2_IMAGE" auth import --standalone /seed/import.json)
-      rc=0
-      container_run || rc=$?
-      if [ "$rc" -ne 0 ]; then
-        echo "The credential import failed (status $rc)." >&2
-        exit "$rc"
-      fi
-    else
-      # OpenCode 1 reads this file as its auth.json until `clean` removes it.
-      (cd "$repo" && bun scripts/seed-container-auth.ts --host v1 --out "$sandbox/$host/data/opencode/auth.json" ${hours[@]+"${hours[@]}"} ${imagekey[@]+"${imagekey[@]}"})
-    fi
+  login)
+    [ "$#" -le 1 ] || die "Enter credentials only at the interactive prompt"
+    integration=${1:-openai}
+    case $integration in
+      openai) method=chatgpt-headless ;;
+      openai-images)
+        [ "$(cat "$sandbox/v2/backend" 2>/dev/null)" = openai-api ] || die "Run 'prepare v2 allow openai-api' first"
+        method=key
+        ;;
+      *) die "Choose openai or openai-images" ;;
+    esac
+    base_args login
+    ARGS+=(-it --log-driver none "$V2_IMAGE" auth login "$integration" --standalone --method "$method")
+    container_run interactive 4<&0
     ;;
 
   run)
-    host=${1:?host}; name=${2:?name}; shift 2
+    name=${1:?name}; shift
     [ "${1:-}" != -- ] || shift
-    use_sandbox
-    base_args "$host" "$name"
-    forward_image_key "$host"
-    ARGS+=("$(image_of "$host")" "$@")
+    case ${1:-} in
+      run | models | serve) ;;
+      --version) [ "$#" -eq 1 ] || die "--version takes no arguments" ;;
+      *) die "Use run, models, serve or --version. For sign-in use 'login v2'." ;;
+    esac
+    base_args "$name"
+    ARGS+=("$V2_IMAGE" "$@")
     container_run
     ;;
 
-  tools)
-    # Lists the tool ids a v1 server registers: a load check that needs no model and no credential.
-    # scripts/container-backend-probe.sh runs in the container and fails, with the server log, unless it reads a
-    # non-empty tool id list.
-    host=${1:?host}
-    [ "$host" != v2 ] || die "OpenCode 2 has no tool listing; check its load log line instead (docs/container-testing.md)"
-    image_of "$host" >/dev/null
-    use_sandbox
-    base_args "$host" tools
-    ARGS+=(-v "$repo/scripts/container-backend-probe.sh:/probe.sh:ro" --entrypoint sh "$(image_of "$host")" /probe.sh v1 tools)
-    container_run
-    ;;
-
-  skills)
-    # Lists the skills a host registered: a load check that needs no model and no credential. OpenCode 1 has
-    # `debug skill`. OpenCode 2 has no such command, so scripts/container-skill-probe.sh starts a private server in
-    # the container and prints its skill list once oc-multi-imagegen is in it; it fails, with the server log, if
-    # that never happens. The server's password is a throwaway for this one container, not a credential.
-    host=${1:?host}
-    image_of "$host" >/dev/null
-    use_sandbox
-    base_args "$host" skills
-    if [ "$host" = v2 ]; then
-      ARGS+=(-e OPENCODE_SERVER_PASSWORD=probe -v "$repo/scripts/container-skill-probe.sh:/probe.sh:ro" --entrypoint sh "$V2_IMAGE" /probe.sh skills)
-    else
-      ARGS+=("$(image_of "$host")" debug skill)
-    fi
+  skills | lifecycle)
+    base_args "$cmd"
+    ARGS+=(-e OPENCODE_SERVER_PASSWORD=probe -v "$repo/scripts/container-skill-probe.sh:/probe.sh:ro" --entrypoint sh "$V2_IMAGE" /probe.sh "$cmd")
     container_run
     ;;
 
   backend)
-    # Prints what a host registered for the backend the sandbox was prepared with (prepare <host> <perm> <backend>):
-    # the sign-in method and tool on OpenCode 1, the integration on OpenCode 2. It fails when that does not match the
-    # backend named here. No model, no credential. scripts/container-backend-probe.sh runs in the container.
-    host=${1:?host}; backend=${2:?backend (codex or openai-api)}
-    image_of "$host" >/dev/null
+    backend=${1:?backend (codex or openai-api)}
     case $backend in codex | openai-api) ;; *) die "Backend must be codex or openai-api" ;; esac
-    use_sandbox
-    base_args "$host" backend
-    probe_host=v1
-    [ "$host" != v2 ] || { probe_host=v2; ARGS+=(-e OPENCODE_SERVER_PASSWORD=probe); }
-    ARGS+=(-v "$repo/scripts/container-backend-probe.sh:/probe.sh:ro" --entrypoint sh "$(image_of "$host")" /probe.sh "$probe_host" "$backend")
-    container_run
-    ;;
-
-  lifecycle)
-    # Edits the sandbox's package and config while an OpenCode 2 server runs, and prints what its skill list does:
-    # registered, updated after the package changes, removed after the plugin leaves the config. Each state must
-    # show in a successful reply, or the command fails (scripts/container-skill-probe.sh). It changes the sandbox
-    # package, so use a sandbox that is not also used for a model run. No model, no credential.
-    host=${1:?host}
-    [ "$host" = v2 ] || die "lifecycle runs on v2, which reloads plugins while running; for v1, edit the sandbox package or config and run 'skills v1' again"
-    use_sandbox
-    base_args v2 lifecycle
-    for i in "${!ARGS[@]}"; do
-      case ${ARGS[i]} in *:/pluginpkg:ro) ARGS[i]=${ARGS[i]%:ro} ;; esac
-    done
-    ARGS+=(-e OPENCODE_SERVER_PASSWORD=probe -v "$repo/scripts/container-skill-probe.sh:/probe.sh:ro" --entrypoint sh "$V2_IMAGE" /probe.sh lifecycle)
+    base_args backend
+    ARGS+=(-e OPENCODE_SERVER_PASSWORD=probe -v "$repo/scripts/container-backend-probe.sh:/probe.sh:ro" --entrypoint sh "$V2_IMAGE" /probe.sh v2 "$backend")
     container_run
     ;;
 
   cases)
-    # The paid scenario: four model-driven image calls per host, in order, stopping at the first failure.
-    # `cases <host> smoke` runs two instead: one low-quality generation and one reference edit of its output.
-    # `cases <host> formats` runs one SVG and one GIF generation, which need the openai-api backend.
-    # Later cases build on earlier outputs, so it only starts from an empty work directory and no earlier logs.
-    host=${1:?host}; mode=${2:-full}
+    mode=${1:-full}
     case $mode in full) case_ids="A B C D" ;; smoke) case_ids="G E" ;; formats) case_ids="V F" ;; *) die "Cases mode must be full, smoke or formats" ;; esac
     model=${OC_MODEL:?Set OC_MODEL to the agent model, for example openai/gpt-6.1-sol-fast}
-    case $host in v1) opts=(run --format json --dir /work --model "$model") ;; v2) opts=(run --standalone --format json --model "$model") ;; *) die "cases runs on v1 or v2" ;; esac
-    use_sandbox
-    [ -d "$sandbox/$host/work" ] || die "Run '$0 prepare $host' first"
-    if [ "$mode" = formats ] && [ "$(cat "$sandbox/$host/backend" 2>/dev/null)" != openai-api ]; then
-      die "The formats cases need the openai-api backend; run '$0 prepare $host allow openai-api' first"
+    [ -d "$sandbox/v2/work" ] || die "Run '$0 prepare v2' first"
+    if [ "$mode" = formats ] && [ "$(cat "$sandbox/v2/backend" 2>/dev/null)" != openai-api ]; then
+      die "The formats cases need the openai-api backend; run '$0 prepare v2 allow openai-api' first"
     fi
-    [ -z "$(ls -A "$sandbox/$host/work")" ] || die "$sandbox/$host/work is not empty; start a new attempt with '$0 init'"
-    for log in "$sandbox/logs/$host-case-"*; do
+    [ -z "$(ls -A "$sandbox/v2/work")" ] || die "$sandbox/v2/work is not empty; start a new attempt with '$0 init'"
+    for log in "$sandbox/logs/v2-case-"*; do
       [ ! -e "$log" ] || die "$log exists from an earlier attempt; start a new attempt with '$0 init'"
     done
     for c in $case_ids; do
-      echo "Case $c on $host" >&2
-      base_args "$host" "case-$c"
-      forward_image_key "$host"
-      ARGS+=("$(image_of "$host")" "${opts[@]}" "$(case_prompt "$c")")
+      echo "Case $c on v2" >&2
+      base_args "case-$c"
+      ARGS+=("$V2_IMAGE" run --standalone --format json --model "$model" "$(case_prompt "$c")")
       rc=0
-      container_run >"$sandbox/logs/$host-case-$c.out" 2>"$sandbox/logs/$host-case-$c.err" || rc=$?
+      container_run >"$sandbox/logs/v2-case-$c.out" 2>"$sandbox/logs/v2-case-$c.err" || rc=$?
       if [ "$rc" -ne 0 ]; then
-        echo "Case $c failed (status $rc); the remaining cases were not run. See $sandbox/logs/$host-case-$c.err" >&2
+        echo "Case $c failed (status $rc); the remaining cases were not run. See $sandbox/logs/v2-case-$c.err" >&2
         exit "$rc"
+      fi
+      reference=$(case_reference "$c")
+      if [ -n "$reference" ]; then
+        file=$sandbox/v2/work/$reference
+        if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -s "$file" ]; then
+          echo "Case $c did not save $reference as a nonempty regular file, and a later case edits it; the remaining cases were not run. See $sandbox/logs/v2-case-$c.out" >&2
+          exit 1
+        fi
       fi
     done
     ;;
@@ -441,7 +334,7 @@ EOF
     use_sandbox
     running=$(docker ps -q --filter "label=ocimg.sandbox=$sandbox") || die "Could not list this sandbox's containers; nothing was removed"
     [ -z "$running" ] || die "A container from this sandbox is still running ($running); stop it with 'docker stop' first"
-    rm -rf "$sandbox"/{v1,v1-floor,v2}/{data,state,home,cache,image-key.env,image-key.env.*.tmp} "$sandbox/seed" "$sandbox"/seed.*
+    rm -rf "$sandbox"/v2/{data,state,home,cache,config}
     ;;
 
   *)

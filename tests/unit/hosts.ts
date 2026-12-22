@@ -1,5 +1,4 @@
 import type { Plugin } from "@opencode/plugin"
-import type { ToolContext } from "@opencode-ai/plugin"
 import type { HostGenerateImageInput, HostGenerateImageResult, HostImageModel } from "../../src/credential"
 import plugin from "../../src/index"
 import { CONTROL_NAMES } from "../../src/nano-gpt-models"
@@ -7,11 +6,8 @@ import type { resultSchema } from "../../src/schema"
 import type { ToolSchema } from "../../src/types"
 import { PNG_BASE64 } from "./fixtures"
 
-// Test doubles for the two host contracts. They stand in for OpenCode 1's ToolContext and
-// OpenCode 2's plugin Context; the adapters under test never import either SDK at runtime.
-
 // The backends and what is specific to each in these tests. Shared host behavior runs against all of them.
-export type Backend = "codex" | "openai-api" | "nano-gpt"
+type Backend = "codex" | "openai-api" | "nano-gpt"
 
 // One tool call the shared tests make against a backend.
 export type Operation = {
@@ -52,9 +48,7 @@ export type Flavour = {
   key?: { variable: string; saved: string; label: string }
 }
 
-// The saved credentials both fake hosts hold: OpenCode 1's STORED_CREDENTIALS and OpenCode 2's connection store. The
-// expected Authorization headers use the same values; ENVIRONMENT_KEY differs from both keys, so a request still shows
-// which source it used.
+// The fake integration store uses keys distinct from ENVIRONMENT_KEY to make the request's source observable.
 const SAVED_CHATGPT_ACCESS = "tok"
 const SAVED_IMAGES_KEY = "sk-images"
 const SAVED_NANO_KEY = "sk-nano"
@@ -283,7 +277,7 @@ export const FLAVOURS: Flavour[] = [
 
 // Selects the backend the way a deployment does, through the environment of the process that loads the plugin.
 // Codex is the default, so it is the variable's absence.
-export function selectBackendVariable(backend: Backend | "opencode" | undefined): void {
+function selectBackendVariable(backend: Backend | "opencode" | undefined): void {
   if (backend === undefined || backend === "codex") delete process.env.OC_MULTI_IMAGEGEN_BACKEND
   else process.env.OC_MULTI_IMAGEGEN_BACKEND = backend
 }
@@ -291,31 +285,9 @@ export function selectBackendVariable(backend: Backend | "opencode" | undefined)
 // The image API key as the environment variable carries it, distinct from every saved key.
 export const ENVIRONMENT_KEY = "sk-from-environment"
 
-// OpenCode 1's stored credentials for every backend: the chat provider's ChatGPT sign-in and the image keys.
-export const STORED_CREDENTIALS = {
-  openai: { type: "oauth", access: SAVED_CHATGPT_ACCESS, refresh: "refresh", expires: 4102444800000 },
-  "openai-images": { type: "api", key: SAVED_IMAGES_KEY },
-  "nano-gpt-images": { type: "api", key: SAVED_NANO_KEY },
-}
-
-// An information tool saves nothing, so `out` and `versioned` are absent for it.
-export type NormalizedResult = { message: string; out?: string; versioned?: boolean }
-
 // The file parts an OpenCode 2 result attaches next to its text.
 export type FilePart = { type: "file"; uri: string; mime: string; name?: string }
 export type V2Content = string | Array<{ type: "text"; text: string } | FilePart>
-
-export type ToolHarness = {
-  // Every permission request the adapter made, in the host's own request shape, web fetches included.
-  permissionRequests: unknown[]
-  // The URLs of the webfetch permission requests, in order.
-  webfetchUrls: () => string[]
-  // Makes the next permission requests fail as a host denial would.
-  denyPermission: (error: Error) => void
-  // Makes the next webfetch permission requests fail, leaving the tool's own permission allowed.
-  denyWebfetch: (error: Error) => void
-  execute: (rawArgs: unknown, signal?: AbortSignal) => Promise<NormalizedResult>
-}
 
 const SESSION_ID = "ses_test"
 
@@ -330,7 +302,7 @@ export type RegisteredTool = {
     input: unknown,
     context: ReturnType<typeof v2ToolContext>,
   ) => Promise<{
-    output: { out: string; versioned: boolean; message: string }
+    output: ReturnType<typeof resultSchema.parse>
     content: V2Content
     metadata: { out: string; versioned: boolean }
   }>
@@ -352,8 +324,9 @@ export type V2Options = {
   // The image models ctx.model.list reports, or how it answers, and how ctx.experimental.generate.image answers. False
   // models a host without either.
   imageModels?: HostImageModel[] | (() => Promise<HostImageModel[]>)
-  // True models OpenCode 2.3.2, whose ctx.model.list ignores the request's signal.
+  // Simulate a catalog that answers after cancellation.
   modelListIgnoresSignal?: true
+  onPermission?: (action: string) => void
   generateImage?: (input: HostGenerateImageInput) => Promise<HostGenerateImageResult>
   hostImageApi?: false
   // The OpenAI integration's connection and credential. Another integration is only present when `integrations`
@@ -492,8 +465,9 @@ export function createV2Context(options: V2Options = {}) {
           },
         }),
     permission: {
-      assert: async (input: Record<string, unknown>) => {
+      assert: async (input: Record<string, unknown> & { action: string }) => {
         calls.assert.push(input)
+        options.onPermission?.(input.action)
         if (input.action === "webfetch" && webfetchDenial) throw webfetchDenial
         if (denial) throw denial
       },
@@ -604,45 +578,8 @@ export async function loadV2Tool(options: V2Options = {}) {
   }
 }
 
-export function v1ToolContext(directory: string, signal: AbortSignal, ask: ToolContext["ask"]): ToolContext {
-  return { directory, abort: signal, ask } as unknown as ToolContext
-}
-
-export async function v1Harness(directory: string, flavour?: Flavour, toolName = "imagegen"): Promise<ToolHarness> {
-  if (flavour) selectBackendVariable(flavour.backend)
-  const hooks = await plugin.server({} as never)
-  const tool = hooks.tool?.[toolName]
-  if (!tool) throw new Error(`${toolName} is not registered`)
-  const permissionRequests: Array<Parameters<ToolContext["ask"]>[0]> = []
-  let denial: Error | undefined
-  let webfetchDenial: Error | undefined
-  const ask: ToolContext["ask"] = async (input) => {
-    permissionRequests.push(input)
-    if (input.permission === "webfetch" && webfetchDenial) throw webfetchDenial
-    if (denial) throw denial
-  }
-  return {
-    permissionRequests,
-    webfetchUrls: () =>
-      permissionRequests.filter((request) => request.permission === "webfetch").flatMap((request) => request.patterns),
-    denyPermission: (error) => {
-      denial = error
-    },
-    denyWebfetch: (error) => {
-      webfetchDenial = error
-    },
-    async execute(rawArgs, signal = new AbortController().signal) {
-      const result = (await tool.execute(rawArgs as never, v1ToolContext(directory, signal, ask))) as {
-        output: string
-        metadata?: { out: string; versioned: boolean }
-      }
-      return { message: result.output, out: result.metadata?.out, versioned: result.metadata?.versioned }
-    },
-  }
-}
-
-export async function v2Harness(directory: string, flavour?: Flavour, toolName = "imagegen"): Promise<ToolHarness> {
-  const loaded = await loadV2Tool({ directory, backend: flavour?.backend })
+export async function v2Harness(directory: string, flavour: Flavour, toolName = "imagegen") {
+  const loaded = await loadV2Tool({ directory, backend: flavour.backend })
   return {
     permissionRequests: loaded.calls.assert,
     webfetchUrls: () =>
@@ -651,7 +588,7 @@ export async function v2Harness(directory: string, flavour?: Flavour, toolName =
         .flatMap((request) => request.resources as string[]),
     denyPermission: loaded.denyPermission,
     denyWebfetch: loaded.denyWebfetch,
-    async execute(rawArgs, signal) {
+    async execute(rawArgs: unknown, signal?: AbortSignal) {
       const result = await loaded.run(rawArgs, signal, undefined, toolName)
       return { message: v2Text(result.content), out: result.output?.out, versioned: result.output?.versioned }
     },

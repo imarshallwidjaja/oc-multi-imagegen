@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { HostGenerateImageResult, HostImageModel } from "../../src/credential"
-import { isolateEnvironment, PNG_BASE64, PNG_BUFFER } from "./fixtures"
+import { isolateEnvironment, JPEG_BUFFER, PNG_BASE64, PNG_BUFFER, rejectionOf } from "./fixtures"
 import { loadV2Tool, type V2Options, v2Text } from "./hosts"
 
 isolateEnvironment()
@@ -65,13 +65,6 @@ function load(options: V2Options = {}) {
   return loadV2Tool({ directory: dir, backend: "opencode", imageModels: CATALOG, ...options })
 }
 
-async function failure(promise: Promise<unknown>): Promise<Error> {
-  return promise.then(
-    () => new Error("the call did not fail"),
-    (caught: Error) => caught,
-  )
-}
-
 // Each request the call made to the method received the call's own signal.
 function expectSignal(requests: Array<{ signal?: AbortSignal } | undefined>, signal: AbortSignal) {
   expect(requests.length).toBeGreaterThan(0)
@@ -79,6 +72,52 @@ function expectSignal(requests: Array<{ signal?: AbortSignal } | undefined>, sig
 }
 
 describe("opencode imagegen", () => {
+  test("saves all host results and separates requested settings, provider reports and measured pixels", async () => {
+    const { calls, run } = await load({
+      generateImage: async () => ({
+        images: [
+          { type: "image", data: PNG_BASE64, mime: "image/png" },
+          { type: "image", data: JPEG_BUFFER.toString("base64"), mime: "image/png" },
+        ],
+        native: {
+          openai: { size: "1024x1024", quality: "high", background: "opaque", outputFormat: "png", id: "SECRET" },
+          url: "https://host.example/SECRET",
+        },
+        warnings: ["Resolution adjusted", "https://host.example/SECRET", PNG_BASE64, "x".repeat(9000)],
+      }),
+    })
+    const { output } = await run({ ...generateArgs, model: "openai/gpt-image-2", resolution: "2K" })
+    expect((await readdir(dir)).sort()).toEqual(["cat-1.jpg", "cat.png"])
+    expect(output.message).toContain("Requested resolution 2K")
+    expect(output.message).toContain("Provider reported: size 1024x1024, quality high, background opaque, format png")
+    expect(output.message).toContain("JPEG, 3x2 pixels")
+    expect(output.message).toContain("Resolution adjusted")
+    expect(output.message).not.toContain("does not report")
+    expect(output.message).not.toMatch(/SECRET|https:|iVBOR|x{100}/)
+    expect(calls.generateImage).toHaveLength(1)
+  })
+
+  test("keeps valid host edits after bad data and filters malformed native settings and excess warnings", async () => {
+    await Bun.write(path.join(dir, "ref.png"), PNG_BUFFER)
+    const { run } = await load({
+      generateImage: async () => ({
+        images: [
+          { type: "image", data: "", mime: "image/png" },
+          { type: "image", data: PNG_BASE64, mime: "image/png" },
+        ],
+        native: { openrouter: { quality: "SECRET", size: ["SECRET"], outputFormat: "https://example.com/SECRET" } },
+        warnings: ["One result unavailable", ...Array(1000).fill("Other warning")],
+      }),
+    })
+    const error = await rejectionOf(run(editArgs, undefined, undefined, "imageedit"))
+    expect(error.message).toContain("Image 1:")
+    expect(error.message).toContain(path.join(dir, "cat.png"))
+    expect(error.message).toContain("One result unavailable")
+    expect(error.message.length).toBeLessThan(700)
+    expect(error.message).not.toContain("SECRET")
+    expect(await readFile(path.join(dir, "cat.png"))).toEqual(PNG_BUFFER)
+  })
+
   test("generates through the host with the parsed model, variant, aspect and resolution, and saves the image", async () => {
     const { calls, run } = await load({ sessionDirectories: { ses_test: dir } })
     const { signal } = new AbortController()
@@ -98,7 +137,17 @@ describe("opencode imagegen", () => {
     expectSignal(calls.requestOptions.modelList, signal)
     expectSignal(calls.requestOptions.generateImage, signal)
     expectSignal(calls.requestOptions.sessionGet, signal)
-    expect(calls.assert.map((request) => [request.action, request.resources])).toEqual([["imagegen", ["opencode"]]])
+    expect(calls.assert).toMatchObject([
+      { action: "imagegen", resources: ["opencode"], save: ["opencode"] },
+      {
+        action: "generate_image",
+        resources: [`${FLUX_REF}#hd`],
+        save: [`${FLUX_REF}#hd`],
+        sessionID: "ses_test",
+        agent: "build",
+        source: { type: "tool", messageID: "msg_test", id: "call_test" },
+      },
+    ])
     expect(await readFile(path.join(dir, "cat.png"))).toEqual(PNG_BUFFER)
     expect(result.output.message).toContain(
       "Requested aspect 16:9 and resolution 2K; OpenCode does not report what the provider applied",
@@ -114,6 +163,25 @@ describe("opencode imagegen", () => {
     expect(result.output.message).not.toContain("Requested")
   })
 
+  test("a grant in one session never authorizes generation in another", async () => {
+    const denied = new Error("denied in second session")
+    let allowed = true
+    const { calls, run } = await load({
+      onPermission(action) {
+        if (!allowed && action === "generate_image") throw denied
+      },
+    })
+    await run(generateArgs, undefined, "first")
+    allowed = false
+    expect(await rejectionOf(run(generateArgs, undefined, "second"))).toBe(denied)
+    expect(calls.assert.filter(({ action }) => action === "generate_image").map(({ sessionID }) => sessionID)).toEqual([
+      "first",
+      "second",
+    ])
+    expect(calls.modelList).toHaveLength(2)
+    expect(calls.generateImage).toHaveLength(1)
+  })
+
   test.each([
     [
       "size",
@@ -122,6 +190,9 @@ describe("opencode imagegen", () => {
     ],
     ["reference images", { ...generateArgs, images: ["ref.png"] }, "use imageedit"],
     ["a model without a provider", { ...generateArgs, model: "flux-2-pro" }, "has no provider"],
+    ["a wildcard model grant", { ...generateArgs, model: `${FLUX_REF}#*` }, "wildcard"],
+    ['a "?" wildcard model grant', { ...generateArgs, model: "openai/gpt-image-?" }, "wildcard"],
+    ["a backslash in a model grant", { ...generateArgs, model: "openai/family\\model" }, "backslash"],
     ["an empty provider ID", { ...generateArgs, model: "/gpt-image-2" }, "empty provider ID"],
     ["an empty model ID", { ...generateArgs, model: "openai/" }, "empty model ID"],
     ["a variant without a model ID", { ...generateArgs, model: "openai/#hd" }, "empty model ID"],
@@ -143,7 +214,7 @@ describe("opencode imagegen", () => {
     }
     const issues = validated.issues?.map((issue) => `${issue.message} at ${issue.path?.join(".")}`)
     expect(issues?.join(" ")).toContain(message)
-    expect((await failure(run(args))).message).toContain(message)
+    expect((await rejectionOf(run(args))).message).toContain(message)
     expect(calls.assert).toEqual([])
     expect(calls.generateImage).toEqual([])
   })
@@ -173,7 +244,8 @@ describe("opencode imagegen", () => {
   ])("refuses %s against the session's catalog without generating", async (_name, model, message) => {
     const { calls, run } = await load()
 
-    expect((await failure(run({ ...generateArgs, model }))).message).toContain(message)
+    expect((await rejectionOf(run({ ...generateArgs, model }))).message).toContain(message)
+    expect(calls.assert.map(({ action }) => action)).toEqual(["imagegen"])
     expect(calls.generateImage).toEqual([])
     expect(await readdir(dir)).toEqual([])
   })
@@ -185,7 +257,17 @@ describe("opencode imagegen", () => {
   ])("fails and saves nothing when the host returns %s", async (_name, response) => {
     const { run } = await load({ generateImage: async () => response as HostGenerateImageResult })
 
-    expect((await failure(run(generateArgs))).message).toBe(`OpenCode returned no image for ${FLUX_REF}.`)
+    expect((await rejectionOf(run(generateArgs))).message).toBe(`OpenCode returned no image for ${FLUX_REF}.`)
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  test("reports moderation warnings even when no image was returned", async () => {
+    const { run } = await load({
+      generateImage: async () => ({ images: [], warnings: ["Image withheld by moderation"] }),
+    })
+    const error = await rejectionOf(run(generateArgs))
+    expect(error.message).toContain("Image withheld by moderation")
+    expect(error.message).toContain(`OpenCode returned no image for ${FLUX_REF}.`)
     expect(await readdir(dir)).toEqual([])
   })
 
@@ -193,7 +275,7 @@ describe("opencode imagegen", () => {
     const rejection = new Error("provider rejected the prompt")
     const { run } = await load({ generateImage: async () => Promise.reject(rejection) })
 
-    expect(await failure(run(generateArgs))).toBe(rejection)
+    expect(await rejectionOf(run(generateArgs))).toBe(rejection)
     expect(await readdir(dir)).toEqual([])
   })
 
@@ -216,14 +298,14 @@ describe("opencode imagegen", () => {
     const reason = new Error("stopped by the user")
     controller.abort(reason)
 
-    expect(await failure(call)).toBe(reason)
+    expect(await rejectionOf(call)).toBe(reason)
     expect(await readdir(dir)).toEqual([])
   })
 
   test("a cancellation while a host that ignores the signal lists models rejects with its reason and generates nothing", async () => {
     const controller = new AbortController()
     const reason = new Error("stopped by the user")
-    // The catalog answers only after the call is cancelled, as on OpenCode 2.3.2.
+    // The catalog answers only after the call is cancelled.
     const { calls, run } = await load({
       modelListIgnoresSignal: true,
       imageModels: async () => {
@@ -232,8 +314,9 @@ describe("opencode imagegen", () => {
       },
     })
 
-    expect(await failure(run(generateArgs, controller.signal))).toBe(reason)
+    expect(await rejectionOf(run(generateArgs, controller.signal))).toBe(reason)
     expect(calls.modelList).toHaveLength(1)
+    expect(calls.assert.map(({ action }) => action)).toEqual(["imagegen"])
     expect(calls.generateImage).toEqual([])
     expect(await readdir(dir)).toEqual([])
   })
@@ -262,7 +345,7 @@ describe("opencode imagegen", () => {
       const reason = new Error("stopped by the user")
       controller.abort(reason)
 
-      expect(await failure(call)).toBe(reason)
+      expect(await rejectionOf(call)).toBe(reason)
       expect(calls.generateImage).toEqual([])
       expect(await readdir(dir)).toEqual([])
     },
@@ -270,34 +353,80 @@ describe("opencode imagegen", () => {
 })
 
 describe("opencode imageedit", () => {
-  test("sends each reference image as base64 data with its MIME type", async () => {
+  test("authorizes the backend, checks the catalog and grants the model before loading 16 references", async () => {
+    const events: string[] = []
+    const { calls, run } = await load({
+      onPermission: (action) => events.push(action),
+      imageModels: async () => {
+        events.push("catalog")
+        return CATALOG
+      },
+    })
+    globalThis.fetch = mock(async () => {
+      events.push("fetch")
+      return new Response(PNG_BUFFER)
+    }) as unknown as typeof fetch
     await Bun.write(path.join(dir, "ref.png"), PNG_BUFFER)
-    const { calls, run } = await load()
     const { signal } = new AbortController()
 
-    await run(editArgs, signal, undefined, "imageedit")
+    const images = ["https://example.com/a.png", ...Array(15).fill("ref.png")]
+    await run({ ...editArgs, images }, signal, undefined, "imageedit")
 
+    expect(events).toEqual(["imageedit", "catalog", "generate_image", "webfetch", "fetch"])
+    expect(calls.assert[1]).toMatchObject({ resources: [FLUX_REF], save: [FLUX_REF] })
     expect(calls.generateImage).toEqual([
       {
         model: { providerID: "openrouter", id: "black-forest-labs/flux-2-pro" },
         prompt: "make the cat orange",
         n: 1,
-        images: [{ data: PNG_BASE64, mime: "image/png" }],
+        images: Array(16).fill({ data: PNG_BASE64, mime: "image/png" }),
       },
     ])
     expectSignal(calls.requestOptions.modelList, signal)
     expectSignal(calls.requestOptions.generateImage, signal)
   })
 
+  test.each(["missing.png", "https://example.com/ref.png"])(
+    "model denial prevents access to %s and generation",
+    async (reference) => {
+      const denial = new Error("model denied")
+      const { calls, run } = await load({
+        onPermission(action) {
+          if (action === "generate_image") throw denial
+        },
+      })
+      const call = run({ ...editArgs, images: [reference] }, undefined, undefined, "imageedit")
+      expect(await rejectionOf(call)).toBe(denial)
+      expect(calls.assert.map(({ action }) => action)).toEqual(["imageedit", "generate_image"])
+      expect(calls.modelList).toHaveLength(1)
+      expect(globalThis.fetch).not.toHaveBeenCalled()
+      expect(calls.generateImage).toEqual([])
+    },
+  )
+
+  test("cancellation during the model grant stops before reading the reference", async () => {
+    const controller = new AbortController()
+    const reason = new Error("cancelled")
+    const { calls, run } = await load({
+      onPermission(action) {
+        if (action === "generate_image") controller.abort(reason)
+      },
+    })
+    expect(await rejectionOf(run(editArgs, controller.signal, undefined, "imageedit"))).toBe(reason)
+    expect(calls.generateImage).toEqual([])
+  })
+
   test("refuses a model that does not accept input images and names ones that do", async () => {
-    await Bun.write(path.join(dir, "ref.png"), PNG_BUFFER)
     const { calls, run } = await load()
 
-    const error = await failure(run({ ...editArgs, model: "openai/gpt-image-2" }, undefined, undefined, "imageedit"))
+    const error = await rejectionOf(
+      run({ ...editArgs, model: "openai/gpt-image-2" }, undefined, undefined, "imageedit"),
+    )
 
     expect(error.message).toBe(
       `openai/gpt-image-2 does not accept input images, so it cannot edit. Models that can include: ${FLUX_REF}.`,
     )
+    expect(calls.assert.map(({ action }) => action)).toEqual(["imageedit"])
     expect(calls.generateImage).toEqual([])
   })
 
@@ -305,7 +434,9 @@ describe("opencode imageedit", () => {
     await Bun.write(path.join(dir, "ref.png"), PNG_BUFFER)
     const { run } = await load({ imageModels: [GPT_IMAGE, DISABLED] })
 
-    const error = await failure(run({ ...editArgs, model: "openai/gpt-image-2" }, undefined, undefined, "imageedit"))
+    const error = await rejectionOf(
+      run({ ...editArgs, model: "openai/gpt-image-2" }, undefined, undefined, "imageedit"),
+    )
 
     expect(error.message).toContain("and no enabled image model in OpenCode does.")
   })
@@ -313,11 +444,11 @@ describe("opencode imageedit", () => {
   test.each([
     ["size", { ...editArgs, size: "1024x1024" }, "use aspect"],
     ["no reference image", { ...editArgs, images: [] }, "needs at least one reference image"],
-    ["nine reference images", { ...editArgs, images: Array(9).fill("ref.png") }, "takes at most 8 reference images"],
+    ["17 reference images", { ...editArgs, images: Array(17).fill("ref.png") }, "takes at most 16 reference images"],
   ])("refuses %s before any permission", async (_name, args, message) => {
     const { calls, run } = await load()
 
-    expect((await failure(run(args, undefined, undefined, "imageedit"))).message).toContain(message)
+    expect((await rejectionOf(run(args, undefined, undefined, "imageedit"))).message).toContain(message)
     expect(calls.assert).toEqual([])
   })
 })
@@ -369,7 +500,9 @@ describe("opencode imagegen_models", () => {
   test("refuses a model combined with a query before any permission", async () => {
     const loaded = await load()
 
-    const error = await failure(loaded.run({ model: "a/b", query: "flux" }, undefined, undefined, "imagegen_models"))
+    const error = await rejectionOf(
+      loaded.run({ model: "a/b", query: "flux" }, undefined, undefined, "imagegen_models"),
+    )
 
     expect(error.message).toContain("model cannot be combined with query.")
     expect(loaded.calls.assert).toEqual([])
@@ -378,7 +511,7 @@ describe("opencode imagegen_models", () => {
 
 describe("opencode backend load", () => {
   test("fails the load on a host without image generation and a model catalog, without registering a tool", async () => {
-    const error = await failure(load({ hostImageApi: false }))
+    const error = await rejectionOf(load({ hostImageApi: false }))
 
     expect(error.message).toBe(
       'The "opencode" backend requires an OpenCode 2 host with ctx.experimental.generate.image and ctx.model.list.',

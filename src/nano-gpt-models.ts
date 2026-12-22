@@ -453,7 +453,7 @@ function commonShape(operation: Operation) {
         `${MODELS_TOOL}. Omit it to let NanoGPT use the model's default.`,
     ),
     aspect_ratio: optionalControl(
-      `Optional aspect ratio such as 16:9, only for models that list it in ${MODELS_TOOL}. Omit it to let NanoGPT use the model's default.`,
+      `Optional aspect ratio such as 16:9, only for models that list it in ${MODELS_TOOL} (${modelsWith("aspect_ratio")}); other models carry the shape in resolution. Omit it to let NanoGPT use the model's default.`,
     ),
     quality: optionalControl(
       `Optional quality tier, only for models that list it in ${MODELS_TOOL} (${modelsWith("quality")}). Omit it to use the provider default.`,
@@ -466,7 +466,7 @@ function commonShape(operation: Operation) {
       .int()
       .nullish()
       .describe(
-        `Optional integer seed, only for models that list it in ${MODELS_TOOL}. It may help reproducibility but does not guarantee identical output.`,
+        `Optional integer seed, only for models that list it in ${MODELS_TOOL} (${modelsWith("seed")}). It may help reproducibility but does not guarantee identical output.`,
       ),
     preview: previewField(),
   }
@@ -577,7 +577,7 @@ function describeList(models: readonly NanoModel[], total: number): string {
     ...(generate.length > 0 ? [`New images from text, with ${IMAGEGEN_TOOL}:`, ...generate] : []),
     ...(edit.length > 0 ? [`Changing or combining existing images, with ${IMAGEEDIT_TOOL}:`, ...edit] : []),
     ...(models.length === 0 ? [`No supported model matches. Families: ${FAMILIES.join(", ")}.`] : []),
-    `Call ${MODELS_TOOL} with model set to an exact ID for its control values, limits and argument schema.`,
+    `Call ${MODELS_TOOL} with model set to an exact ID for its control values, limits and argument schema; add operation when the ID serves both tools.`,
   ].join("\n")
 }
 
@@ -586,33 +586,50 @@ const modelsSchema = z
     operation: z
       .enum(["generate", "edit"])
       .nullish()
-      .describe(`generate lists models for ${IMAGEGEN_TOOL}; edit lists models for ${IMAGEEDIT_TOOL}.`),
+      .describe(
+        `generate lists models for ${IMAGEGEN_TOOL}; edit lists models for ${IMAGEEDIT_TOOL}. With model, it selects that ID's entry for one tool.`,
+      ),
     family: z.enum(nonEmpty(FAMILIES)).nullish().describe("Limit the list to one model family."),
     query: z
       .string()
       .min(1)
       .nullish()
       .describe(
-        `Words that must all appear in a model's ID, name, family, purpose or control names (${CONTROL_NAMES.join(", ")}), for example transparent or typography.`,
+        `Words that must all appear in a model's ID, name, family, purpose, tool name, control names (${CONTROL_NAMES.join(", ")}) or control values, for example transparent, typography or 4k.`,
       ),
     model: z
       .enum([...modelIds("generate"), ...modelIds("edit")])
       .nullish()
-      .describe("An exact model ID, for its control values, limits and argument schema."),
+      .describe(
+        "An exact model ID, for its control values, limits and argument schema. Add operation for an ID that both tools use to get only that tool's entry.",
+      ),
   })
   .superRefine((args, ctx) => {
-    if (args.model && (args.operation || args.family || args.query)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["model"],
-        message: "model cannot be combined with operation, family or query.",
-      })
+    if (args.model && (args.family || args.query)) {
+      ctx.addIssue({ code: "custom", path: ["model"], message: "model cannot be combined with family or query." })
+    } else if (args.model && args.operation && !findModel(args.operation, args.model)) {
+      ctx.addIssue({ code: "custom", path: ["operation"], message: modelError(args.operation, args.model) })
     }
   })
 
+// The text a query searches, derived from the same entry the tools validate and send.
+const searchText = (model: NanoModel) =>
+  [
+    model.id,
+    model.name,
+    model.family,
+    model.purpose,
+    TOOL_OF[model.operation],
+    ...controlsOf(model).flatMap((control) => [control.name, ...(control.values ?? [])]),
+  ]
+    .join(" ")
+    .toLowerCase()
+
 function answerModels(args: z.output<typeof modelsSchema>): string {
   if (args.model) {
-    const matches = MODELS.filter((candidate) => candidate.id === args.model)
+    const matches = MODELS.filter(
+      (candidate) => candidate.id === args.model && (!args.operation || candidate.operation === args.operation),
+    )
     if (matches.length === 1) return describeDetail(matches[0])
     if (matches.length > 1)
       return [
@@ -631,13 +648,7 @@ function answerModels(args: z.output<typeof modelsSchema>): string {
     (model) =>
       (!args.operation || model.operation === args.operation) &&
       (!args.family || model.family === args.family) &&
-      terms.every((term) =>
-        `${model.id} ${model.name} ${model.family} ${model.purpose} ${controlsOf(model)
-          .map((c) => c.name)
-          .join(" ")}`
-          .toLowerCase()
-          .includes(term),
-      ),
+      terms.every((term) => searchText(model).includes(term)),
   )
   return describeList(matches, MODELS.length)
 }
@@ -656,8 +667,7 @@ function modelMenu(operation: Operation): string {
 }
 
 // The sentences both tools share about controls and the saved result.
-const CONTROLS =
-  "Each optional control exists only for some models; an omitted control is not sent, and an unsupported control or value is rejected before any request."
+const CONTROLS = `Each optional control exists only for some models; an omitted control is not sent, and an unsupported control or value is rejected before any request. A transparent background control exists only for ${modelsWith("background")}, and quality tiers only for ${modelsWith("quality")}.`
 const ONE_IMAGE = `Exactly one image is requested; native ${SAVED_FORMATS} responses are saved.`
 const SIZE_NOT_ENFORCED =
   "The requested size is not enforced; the result reports the actual format and pixel dimensions, so check them when they matter."
@@ -671,6 +681,7 @@ export function describeNanoImageTool(operation: Operation, requires: string, ke
     details: [
       keyDetail,
       `Required model, one of: ${modelMenu(operation)}.`,
+      `${MODELS_TOOL} with model set to an exact ID and operation ${operation} returns that model's controls, limits and argument schema without a request.`,
       CONTROLS,
       ONE_IMAGE,
       ...(operation === "generate" ? [RASTER_MEDIUM] : []),
@@ -685,7 +696,7 @@ export const nanoModelsTool = defineInfoTool({
   name: MODELS_TOOL,
   description: [
     `List the NanoGPT image models this plugin supports, or describe one exactly. It answers from a table inside the plugin: no key, permission prompt, file access or network request, and no cost. Use it before choosing a model for ${IMAGEGEN_TOOL} or ${IMAGEEDIT_TOOL}.`,
-    "Without model it lists the supported models, filtered by operation, family or query words; with an exact model ID it returns that model's purpose, control values, limits, sources and argument schema.",
+    "Without model it lists the supported models, filtered by operation, family or query words (searching IDs, names, purposes, tool names, control names and values). With an exact model ID it returns that model's purpose, control values, limits, sources and argument schema; add operation (generate or edit) to get only one tool's entry for an ID both tools use.",
   ].join(" "),
   schema: modelsSchema,
   answer: answerModels,

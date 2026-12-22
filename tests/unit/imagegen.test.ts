@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { type FileHandle, mkdtemp, open, readdir, readFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import {
@@ -11,29 +11,20 @@ import {
   LOSSY_WEBP_BUFFER,
   PNG_BASE64,
   PNG_BUFFER,
+  rejectionOf,
   SVG_BUFFER,
   solidPng,
   WEBP_BUFFER,
 } from "./fixtures"
-import {
-  ENVIRONMENT_KEY,
-  FLAVOURS,
-  type Flavour,
-  STORED_CREDENTIALS,
-  type ToolHarness,
-  v1Harness,
-  v2Harness,
-} from "./hosts"
+import { v2Harness as create, ENVIRONMENT_KEY, FLAVOURS, type Flavour } from "./hosts"
 
-// The image flow is shared by both host adapters and every backend, so each test runs against OpenCode 1 and
-// OpenCode 2 with each backend selected, once for each tool the backend registers that calls the provider.
+// Exercise each tool that calls its provider over HTTP through the plugin.
 // Wire-level request details live in codex.test.ts, openai-api.test.ts and nano-gpt.test.ts.
 isolateEnvironment()
 const originalFetch = globalThis.fetch
 let dir: string
 
 beforeEach(async () => {
-  process.env.OPENCODE_AUTH_CONTENT = JSON.stringify(STORED_CREDENTIALS)
   dir = await mkdtemp(path.join(os.tmpdir(), "imagegen-"))
   // The reference image of the calls that edit.
   await Bun.write(path.join(dir, "ref.png"), PNG_BUFFER)
@@ -56,21 +47,14 @@ function stubFetch(
   return fetchMock
 }
 
-type CreateHarness = (directory: string, flavour: Flavour, tool?: string) => Promise<ToolHarness>
-const hosts: Array<[string, CreateHarness]> = [
-  ["OpenCode 1", v1Harness],
-  ["OpenCode 2", v2Harness],
-]
-const matrix = hosts.flatMap(([host, create]) =>
-  FLAVOURS.flatMap((flavour) =>
-    flavour.operations.map((operation) => [host, flavour.backend, operation.tool, create, flavour, operation] as const),
-  ),
+const matrix = FLAVOURS.flatMap((flavour) =>
+  flavour.operations.map((operation) => [flavour.backend, operation.tool, flavour, operation] as const),
 )
 
 // The files the tests did not put there themselves.
 const listed = async () => (await readdir(dir)).filter((name) => name !== "ref.png")
 
-describe.each(matrix)("%s with the %s backend calling %s", (_host, _backend, _tool, create, flavour, operation) => {
+describe.each(matrix)("OpenCode 2 with the %s backend calling %s", (_backend, _tool, flavour, operation) => {
   const args = operation.args
   const createHarness = (directory: string) => create(directory, flavour, operation.tool)
 
@@ -91,6 +75,43 @@ describe.each(matrix)("%s with the %s backend calling %s", (_host, _backend, _to
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe(operation.url)
     expect((init.headers as Record<string, string>).Authorization).toBe(flavour.authorization)
+  })
+
+  test("saves all returned files in order and reports each file's actual format and dimensions", async () => {
+    const data = [PNG_BUFFER, JPEG_BUFFER].map((bytes) => ({ b64_json: bytes.toString("base64") }))
+    const fetchMock = stubFetch(() => Response.json({ data }))
+    const harness = await createHarness(dir)
+    const result = await harness.execute(args)
+
+    expect((await listed()).sort()).toEqual(["cat-1.jpg", "cat.png"])
+    expect(await readFile(path.join(dir, "cat.png"))).toEqual(PNG_BUFFER)
+    expect(await readFile(path.join(dir, "cat-1.jpg"))).toEqual(JPEG_BUFFER)
+    expect(result.message).toContain(`${path.join(dir, "cat.png")}. The image is PNG, 1x1 pixels`)
+    expect(result.message).toContain(`${path.join(dir, "cat-1.jpg")}. The image is JPEG, 3x2 pixels`)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test("keeps valid siblings around invalid fields, base64 and headers without exposing payloads", async () => {
+    const data = [
+      null,
+      { b64_json: PNG_BASE64 },
+      { b64_json: `${PNG_BASE64}!SECRET` },
+      { b64_json: PNG_BUFFER.subarray(0, 16).toString("base64") },
+      { b64_json: JPEG_BUFFER.toString("base64") },
+    ]
+    const fetchMock = stubFetch(() => Response.json({ data }))
+    const harness = await createHarness(dir)
+    const error = await rejectionOf(harness.execute(args))
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toContain("Image 1:")
+    expect(error.message).toMatch(/Image 3: .*base64/)
+    expect(error.message).toMatch(/Image 4: .*malformed image\/png/)
+    expect(error.message).toContain("Do not repeat")
+    expect(error.message).not.toMatch(/SECRET|nothing was saved/i)
+    for (const name of ["cat.png", "cat-1.jpg"]) expect(error.message).toContain(path.join(dir, name))
+    expect((await listed()).sort()).toEqual(["cat-1.jpg", "cat.png"])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   test("versions the output path when it already exists", async () => {
@@ -306,9 +327,7 @@ describe.each(matrix)("%s with the %s backend calling %s", (_host, _backend, _to
   })
 
   test("a denied permission stops before credentials, reference images or the backend are touched", async () => {
-    // Reaching the credential store or the key variable would fail with a different error than the denial.
-    process.env.OPENCODE_AUTH_CONTENT = "{}"
-    process.env.OC_MULTI_IMAGEGEN_OPENAI_API_KEY = ""
+    if (flavour.key) process.env[flavour.key.variable] = ""
     const fetchMock = stubFetch()
     const harness = await createHarness(dir)
     harness.denyPermission(new Error("denied by the host"))
@@ -511,12 +530,7 @@ describe.each(matrix)("%s with the %s backend calling %s", (_host, _backend, _to
   )
 })
 
-// The reference images of a call that edits, as the host adapters read them from the project directory.
-const flavourRows = hosts.flatMap(([host, create]) =>
-  FLAVOURS.map((flavour) => [host, flavour.backend, create, flavour] as const),
-)
-
-describe.each(flavourRows)("reference images through %s with the %s backend", (_host, _backend, create, flavour) => {
+describe.each(FLAVOURS)("reference images through OpenCode 2 with the $backend backend", (flavour) => {
   test.each([
     ["JPEG", JPEG_BUFFER, "image/jpeg"],
     ["WebP", WEBP_BUFFER, "image/webp"],
@@ -588,15 +602,62 @@ describe.each(flavourRows)("reference images through %s with the %s backend", (_
 })
 
 const keyFlavours = FLAVOURS.filter((flavour) => flavour.key)
-const keyRows = hosts.flatMap(([host, create]) =>
-  keyFlavours.map((flavour) => [host, flavour.backend, create, flavour] as const),
-)
 const codexFlavour = FLAVOURS.find((flavour) => flavour.backend === "codex") as Flavour
 
-// The saved key of each backend is in each host's own store (STORED_CREDENTIALS, and the OpenCode 2 fake connection
-// store). OpenCode lists a saved credential before an environment variable, so these tests also show the plugin does
-// not take the saved key when the variable is present.
-describe.each(keyRows)("API key source through %s with the %s backend", (_host, _backend, create, flavour) => {
+describe("saving a batch through OpenCode 2", () => {
+  test("cancellation as a file closes retains it and skips the next save", async () => {
+    const controller = new AbortController()
+    const data = [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }]
+    stubFetch(() => Response.json({ data }))
+    const harness = await create(dir, codexFlavour)
+    const probe = await open(os.devNull)
+    await probe.close()
+    const prototype: FileHandle = Object.getPrototypeOf(probe)
+    const close = prototype.close
+    const closing = spyOn(prototype, "close").mockImplementationOnce(async function (this: FileHandle) {
+      await close.call(this)
+      controller.abort(new Error("stopped after save"))
+    })
+    try {
+      const act = harness.execute(codexFlavour.operations[0].args, controller.signal)
+      const error = await rejectionOf(act)
+      expect(error.message).toContain("stopped after save")
+      expect(error.message).toContain(path.join(dir, "cat.png"))
+      expect(await listed()).toEqual(["cat.png"])
+    } finally {
+      closing.mockRestore()
+    }
+  })
+
+  test.each([1, 2])("a write failure on image %i leaves the other images in consecutive slots", async (failAt) => {
+    const data = [PNG_BUFFER, JPEG_BUFFER, WEBP_BUFFER].map((bytes) => ({ b64_json: bytes.toString("base64") }))
+    const fetchMock = stubFetch(() => Response.json({ data }))
+    const harness = await create(dir, codexFlavour)
+    const probe = await open(os.devNull)
+    await probe.close()
+    const prototype: FileHandle = Object.getPrototypeOf(probe)
+    const write = prototype.writeFile
+    let count = 0
+    const failing = spyOn(prototype, "writeFile").mockImplementation(async function (this: FileHandle, bytes) {
+      if (++count === failAt) throw new Error("disk full")
+      await write.call(this, bytes)
+    })
+    try {
+      const act = harness.execute(codexFlavour.operations[0].args)
+      const error = await rejectionOf(act)
+      expect(error.message).toContain(`Image ${failAt}: disk full`)
+      const primary = failAt === 1 ? "cat.jpg" : "cat.png"
+      for (const name of [primary, "cat-1.webp"]) expect(error.message).toContain(path.join(dir, name))
+      expect((await listed()).sort()).toEqual(["cat-1.webp", primary])
+      expect(await readFile(path.join(dir, "cat-1.webp"))).toEqual(WEBP_BUFFER)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      failing.mockRestore()
+    }
+  })
+})
+
+describe.each(keyFlavours)("API key source through OpenCode 2 with the $backend backend", (flavour) => {
   const { variable, saved } = flavour.key as NonNullable<Flavour["key"]>
   const args = flavour.operations[0].args
   const authorizations = (fetchMock: ReturnType<typeof stubFetch>) =>
@@ -670,7 +731,26 @@ describe.each(keyRows)("API key source through %s with the %s backend", (_host, 
   })
 })
 
-describe.each(hosts)("the Codex backend through %s", (_host, create) => {
+describe("the Codex backend through OpenCode 2", () => {
+  test("reports allowlisted response fields separately and omits the credential from warnings", async () => {
+    stubFetch(() =>
+      Response.json({
+        data: [{ b64_json: PNG_BASE64 }],
+        quality: "low",
+        output_format: "jpeg",
+        size: "SECRET",
+        warnings: ["Default size applied", "The credential was tok"],
+      }),
+    )
+    const harness = await create(dir, codexFlavour)
+    const { message } = await harness.execute({ ...codexFlavour.operations[0].args, quality: "high" })
+    expect(message).toContain("Provider reported: quality low, format jpeg.")
+    expect(message).toContain("Requested quality high")
+    expect(message).toContain("The image is PNG, 1x1 pixels")
+    expect(message).toContain("Default size applied")
+    expect(message).not.toMatch(/credential was tok|SECRET|does not report/)
+  })
+
   test("ignores every image API key variable and keeps its ChatGPT sign-in", async () => {
     const fetchMock = stubFetch()
     const harness = await create(dir, codexFlavour)
@@ -686,7 +766,7 @@ describe.each(hosts)("the Codex backend through %s", (_host, create) => {
   })
 })
 
-describe.each(flavourRows)("backend choice through %s with the %s backend", (_host, _backend, create, flavour) => {
+describe.each(FLAVOURS)("backend choice through OpenCode 2 with the $backend backend", (flavour) => {
   test("stays the backend the plugin loaded with when the variable changes later", async () => {
     const fetchMock = stubFetch()
     const harness = await create(dir, flavour)
@@ -707,7 +787,7 @@ const modelList = {
   data: [{ id: "gpt-image-2.6-sunburst", object: "model", created: 1, owned_by: "system" }],
 }
 
-describe.each(hosts)("the OpenAI model lookup through %s", (_host, create) => {
+describe("the OpenAI model lookup through OpenCode 2", () => {
   const lookup = () => create(dir, openaiFlavour, "imagegen_models")
 
   test("asks permission once, then sends one GET with the image key and returns text, writing nothing", async () => {
@@ -755,8 +835,6 @@ describe.each(hosts)("the OpenAI model lookup through %s", (_host, create) => {
   })
 
   test("a denied permission stops before the credential or the network is touched", async () => {
-    // Reaching the credential store or the key variable would fail with a different error than the denial.
-    process.env.OPENCODE_AUTH_CONTENT = "{}"
     process.env.OC_MULTI_IMAGEGEN_OPENAI_API_KEY = ""
     const fetchMock = stubFetch()
     const harness = await lookup()

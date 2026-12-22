@@ -99,7 +99,7 @@ async function request(
   args: CodexArgs,
   signal: AbortSignal,
   extra: Record<string, unknown> = {},
-): Promise<Uint8Array> {
+) {
   return postImagesRequest({
     label: "codex",
     url,
@@ -121,9 +121,10 @@ async function request(
   })
 }
 
-function resultNote(args: CodexArgs) {
+function resultNote(args: CodexArgs, report?: string) {
   const requested = [args.model && `model ${args.model}`, args.quality && `quality ${args.quality}`].filter(Boolean)
   if (requested.length === 0) return undefined
+  if (report) return `Requested ${requested.join(" and ")}; these settings are unverified.`
   return `Requested ${requested.join(" and ")}; the Codex response does not report which settings it applied, so they are unverified.`
 }
 
@@ -133,7 +134,7 @@ const UNVERIFIED =
   "Model and quality are sent unchanged but unverified; the result separates requested from verified settings."
 const DETAILS = [
   "Size is requested through the prompt, so check the returned pixel dimensions when they matter.",
-  "Each call makes one image; there are no image-count or output-format controls.",
+  "There are no image-count or output-format controls.",
 ]
 
 export const codexImagegen = {

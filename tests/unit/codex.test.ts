@@ -57,7 +57,7 @@ describe("Codex backend request", () => {
       accountId: "acct",
     })
 
-    expect(Buffer.from(result)).toEqual(PNG_BUFFER)
+    expect(await result.images[0]()).toEqual(PNG_BUFFER)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe("https://chatgpt.com/backend-api/codex/images/generations")

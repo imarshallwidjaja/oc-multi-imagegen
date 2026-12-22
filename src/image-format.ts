@@ -121,13 +121,13 @@ export async function inspectImage(image: Uint8Array, accepted: readonly OutputF
       const svg = inspectSvg(bytes)
       if (!svg.ok) {
         throw new Error(
-          `the backend returned an SVG this plugin will not save: ${svg.reason}. Only static vector documents without scripts, external resources or embedded rasters are saved; nothing was saved`,
+          `the backend returned an SVG this plugin will not save: ${svg.reason}. Only static vector documents without scripts, external resources or embedded rasters are saved`,
         )
       }
       return { format: "svg", description: `SVG, a vector document with ${svg.geometry} (vector units, not pixels)` }
     }
     throw new Error(
-      `the backend returned an unsupported image type (${detected ?? "unknown"}); expected ${listFormatNames(accepted)}; nothing was saved`,
+      `the backend returned an unsupported image type (${detected ?? "unknown"}); expected ${listFormatNames(accepted)}`,
     )
   }
   let size: ImageDimensions
@@ -135,7 +135,7 @@ export async function inspectImage(image: Uint8Array, accepted: readonly OutputF
     size = readImageDimensions(bytes)
   } catch {
     // Parser errors can include provider-controlled text; report only the detected MIME type.
-    throw new Error(`the backend returned malformed ${detected} image headers or dimensions; nothing was saved`)
+    throw new Error(`the backend returned malformed ${detected} image headers or dimensions`)
   }
   const pixels = `${size.width}x${size.height} pixels`
   if (format === "gif") {

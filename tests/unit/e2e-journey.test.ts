@@ -18,11 +18,25 @@ import path from "node:path"
 const JOURNEY_TOOLS = ["bun", "node", "npm", "git", "tar", "gzip", "sh", "rm"]
 
 // The live journey in tests/e2e/imagegen.test.ts, run as a subprocess whose PATH is one directory: a fake `opencode`
-// that records each call and the sign-in it was given and fails it, and links to JOURNEY_TOOLS found on `searchPath`.
-// A real `opencode`, even one beside those tools, is not reachable, so nothing here can reach a model or spend quota.
+// that records each call (its prompt, other arguments, working directory, two environment variables and the global
+// config it would read) and fails it, and links to JOURNEY_TOOLS found on `searchPath`. A real `opencode`, even one
+// beside those tools, is not reachable, so nothing here can reach a model or spend quota.
 // Bun loads a `.env` from the working directory of each Bun process, so the journey starts in a private project
 // instead of the checkout: the checkout's `tests/` linked in, the checkout's own `test:e2e` script, and a `.env` that
-// holds only a synthetic sign-in, which reaches OpenCode if the Bun process running the journey read it.
+// holds only a neutral canary variable, which reaches OpenCode if the Bun process running the journey read it.
+const fakeOpencode = (record: string) => `#!/bin/sh
+record='${record}'
+for argument; do prompt=$argument; done
+printf '%s\\n' "$prompt" >>"$record/prompts"
+n=$(($# - 1)); flags=''
+while [ "$n" -gt 0 ]; do flags="$flags $1"; shift; n=$((n - 1)); done
+printf '%s\\n' "\${flags# }" >>"$record/flags"
+pwd >>"$record/cwds"
+printf '%s\\n' "\${E2E_DOTENV_CANARY-unset}" >>"$record/canaries"
+printf '%s\\n' "\${OPENCODE_AUTH_CONTENT-unset}" >>"$record/sign-ins"
+while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done <"$XDG_CONFIG_HOME/opencode/opencode.jsonc" >"$record/config.json"
+exit 1
+`
 describe("live e2e journey", () => {
   const repoRoot = path.resolve(import.meta.dir, "../..")
   const temporaryDirectories: string[] = []
@@ -42,14 +56,10 @@ describe("live e2e journey", () => {
     symlinkSync(path.join(repoRoot, "tests"), path.join(project, "tests"))
     const { scripts } = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf-8"))
     writeFileSync(path.join(project, "package.json"), JSON.stringify({ scripts: { "test:e2e": scripts["test:e2e"] } }))
-    writeFileSync(path.join(project, ".env"), "OPENCODE_AUTH_CONTENT=synthetic-dotenv-sign-in\n")
-    const calls = path.join(root, "opencode-calls")
-    const signIns = path.join(root, "opencode-sign-ins")
-    writeFileSync(
-      path.join(bin, "opencode"),
-      `#!/bin/sh\nprintf '%s\\n' "$2" >>"${calls}"\nprintf '%s\\n' "\${OPENCODE_AUTH_CONTENT-unset}" >>"${signIns}"\nexit 1\n`,
-      { mode: 0o755 },
-    )
+    writeFileSync(path.join(project, ".env"), "E2E_DOTENV_CANARY=from-dotenv\n")
+    const record = path.join(root, "record")
+    mkdirSync(record)
+    writeFileSync(path.join(bin, "opencode"), fakeOpencode(record), { mode: 0o755 })
     for (const tool of JOURNEY_TOOLS) {
       const found = Bun.which(tool, { PATH: searchPath })
       if (!found) throw new Error(`${tool} is not on PATH`)
@@ -57,7 +67,8 @@ describe("live e2e journey", () => {
     }
     const proc = Bun.spawn(command, {
       cwd: project,
-      env: { PATH: bin, HOME: root, TMPDIR: tmp },
+      // A synthetic OPENCODE_AUTH_CONTENT in the caller's environment, which the journey must not forward.
+      env: { PATH: bin, HOME: root, TMPDIR: tmp, OPENCODE_AUTH_CONTENT: "synthetic-caller-sign-in" },
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
@@ -67,11 +78,20 @@ describe("live e2e journey", () => {
       new Response(proc.stderr).text(),
       proc.exited,
     ])
+    const lines = (name: string) => {
+      const file = path.join(record, name)
+      return existsSync(file) ? readFileSync(file, "utf-8").split("\n").filter(Boolean) : []
+    }
+    const config = path.join(record, "config.json")
     return {
       code,
       output: stdout + stderr,
-      prompts: existsSync(calls) ? readFileSync(calls, "utf-8").split("\n").filter(Boolean) : [],
-      signIns: existsSync(signIns) ? readFileSync(signIns, "utf-8").split("\n").filter(Boolean) : [],
+      prompts: lines("prompts"),
+      flags: lines("flags"),
+      cwds: lines("cwds"),
+      canaries: lines("canaries"),
+      signIns: lines("sign-ins"),
+      config: existsSync(config) ? JSON.parse(readFileSync(config, "utf-8")) : undefined,
       temporaryEntries: readdirSync(tmp),
     }
   }
@@ -104,9 +124,30 @@ describe("live e2e journey", () => {
     expect(existsSync(sharedCalls)).toBe(false)
     expect(result.code).not.toBe(0)
     expect(result.prompts).toHaveLength(2)
+    // Neither the caller's sign-in variable nor the project's .env reaches OpenCode.
     expect(result.signIns).toEqual(["unset", "unset"])
+    expect(result.canaries).toEqual(["unset", "unset"])
     expect(result.prompts[0]).toContain("generate an image at character.png")
     expect(result.prompts[1]).toContain("generate an image at sticker.png")
+    // Each stage runs a private OpenCode 2 server from the journey's work directory, with no --dir.
+    expect(result.flags).toEqual(["run --standalone --format json", "run --standalone --format json"])
+    expect(result.cwds).toHaveLength(2)
+    for (const cwd of result.cwds) expect(cwd).toMatch(/\/oc-imagegen-e2e-[^/]+\/work$/)
+    // The OpenCode 2 global config: the staged plugin by absolute path, and ordered rules that leave only the Codex
+    // backend's direct image tools allowed, with Code Mode and the host's image tool denied after them.
+    expect(result.config).toEqual({
+      $schema: "https://opencode.ai/config.json",
+      plugins: [expect.stringMatching(/\/oc-imagegen-e2e-[^/]+\/plugin$/)],
+      permissions: [
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "imagegen", resource: "codex", effect: "allow" },
+        { action: "imageedit", resource: "codex", effect: "allow" },
+        { action: "execute", resource: "*", effect: "deny" },
+        { action: "generate_image", resource: "*", effect: "deny" },
+      ],
+      update: "disable",
+      share: "disabled",
+    })
     expect(result.output).toContain("Stage B not run: it builds on stage A, which did not pass")
     expect(result.output).toContain("Stage C not run: it builds on stage A and B, which did not pass")
     // The plugin was staged, built and installed under the run's own temporary root, not in the checkout.

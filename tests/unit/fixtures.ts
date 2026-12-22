@@ -68,11 +68,21 @@ export function pngDataUrl(buf: Buffer): string {
   return `data:image/png;base64,${buf.toString("base64")}`
 }
 
-// Every environment variable the plugin or its OpenCode 1 credential lookup reads. Test files share one Bun process,
+// The error a call rejects with. A call that resolves fails the test, so a result whose message happens to match
+// cannot stand in for the rejection.
+export async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
+  return promise.then(
+    () => {
+      throw new Error("expected the call to reject, but it resolved")
+    },
+    (caught: Error) => caught,
+  )
+}
+
+// Every environment variable the plugin reads. Test files share one Bun process,
 // so each file that loads the plugin or resolves a credential isolates them. Inherited values are never printed or
 // exposed to a test: they are set aside, removed for each test and put back afterwards.
 const PLUGIN_ENVIRONMENT = [
-  "OPENCODE_AUTH_CONTENT",
   "OC_MULTI_IMAGEGEN_BACKEND",
   "OC_MULTI_IMAGEGEN_OPENAI_API_KEY",
   "OC_MULTI_IMAGEGEN_NANOGPT_API_KEY",

@@ -2,7 +2,8 @@ import type { FileHandle } from "node:fs/promises"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import { formatMime, formatName, inspectImage, type OutputFormat, pathForFormat, RASTER_FORMATS } from "./image-format"
-import type { SavedImage } from "./types"
+import type { ProviderImages } from "./provider-images"
+import type { ImagePreview, SavedImages, SavedOutput } from "./types"
 
 const MAX_OUTPUT_VERSION_SUFFIX = 999
 // The largest image attached inline: its base64 form stays below 4.9 MB, under the 5 MB image limit of chat models.
@@ -10,15 +11,16 @@ export const MAX_PREVIEW_BYTES = 3_670_016
 const PREVIEW_FORMATS: readonly OutputFormat[] = RASTER_FORMATS
 
 // What a call asked for beyond saving: an inline preview, and a transparent background whose result is checked.
-export type SaveOptions = { preview?: boolean; expectTransparent?: boolean }
+type SaveOptions = { preview?: boolean; expectTransparent?: boolean }
 
 // Creates the first free name among `target` and its -v2 to -v999 variants. Each name is created exclusively, so an
 // existing file, a file another writer creates first, or a symbolic link (followed or dangling) is never opened; only
 // an existing name moves on to the next suffix, and any other failure stops.
-async function claimPath(target: string): Promise<{ claimed: string; handle: FileHandle }> {
+async function claimPath(target: string, signal?: AbortSignal): Promise<{ claimed: string; handle: FileHandle }> {
   const extension = path.extname(target)
   const stem = target.slice(0, target.length - extension.length)
   for (let version = 1; version <= MAX_OUTPUT_VERSION_SUFFIX; version++) {
+    signal?.throwIfAborted()
     const claimed = version === 1 ? target : `${stem}-v${version}${extension}`
     try {
       return { claimed, handle: await fs.open(claimed, "wx") }
@@ -61,17 +63,22 @@ export async function saveGeneratedImage(
   ctxDir: string,
   bytes: Uint8Array,
   accepted: readonly OutputFormat[],
-  options: SaveOptions = {},
-): Promise<SavedImage> {
+  options: SaveOptions & { signal?: AbortSignal; sibling?: number } = {},
+) {
   const requestedPath = path.isAbsolute(out) ? out : path.resolve(ctxDir, out)
   const { format, description, opaquePng } = await inspectImage(bytes, accepted)
-  const targetPath = pathForFormat(requestedPath, format, accepted)
+  options.signal?.throwIfAborted()
+  const adjusted = pathForFormat(requestedPath, format, accepted)
+  const extension = path.extname(adjusted)
+  const targetPath = options.sibling
+    ? `${adjusted.slice(0, -extension.length)}-${options.sibling}${extension}`
+    : adjusted
   await fs.mkdir(path.dirname(targetPath), { recursive: true })
-  const { claimed: savedPath, handle } = await claimPath(targetPath)
+  const { claimed: savedPath, handle } = await claimPath(targetPath, options.signal)
   await writeClaimed(savedPath, handle, bytes)
   const versioned = savedPath !== targetPath
   const extensionNote =
-    targetPath !== requestedPath
+    adjusted !== requestedPath
       ? ` The requested path ${requestedPath} was adjusted to ${targetPath} to match the ${formatName(format)} bytes.`
       : ""
   const versionNote = versioned
@@ -82,7 +89,7 @@ export async function saveGeneratedImage(
       ? ' Warning: background "transparent" was requested, but the saved PNG has no transparent pixels.'
       : ""
   let previewNote = ""
-  let preview: SavedImage["preview"]
+  let preview: ImagePreview | undefined
   if (options.preview) {
     if (!PREVIEW_FORMATS.includes(format)) {
       previewNote = ` Inline preview omitted: ${formatName(format)} cannot be attached inline; inspect the saved file at ${savedPath}.`
@@ -98,4 +105,69 @@ export async function saveGeneratedImage(
     message: `Generated image saved to ${savedPath}. The image is ${description}.${extensionNote}${versionNote}${transparencyNote}${previewNote}`,
     ...(preview ? { preview } : {}),
   }
+}
+
+export class ImageBatchError extends Error {
+  constructor(
+    message: string,
+    readonly outputs: SavedOutput[],
+  ) {
+    super(message)
+  }
+}
+
+// Number siblings by completed saves, but number failures by position in the provider's response.
+export async function saveGeneratedImages(
+  out: string,
+  directory: string,
+  { images, report }: ProviderImages,
+  accepted: readonly OutputFormat[],
+  options: SaveOptions & { signal: AbortSignal; saveFailureNote?: string },
+): Promise<SavedImages> {
+  const { signal, saveFailureNote } = options
+  const outputs: SavedOutput[] = []
+  const messages: string[] = []
+  let preview: ImagePreview | undefined
+  for (const [index, load] of images.entries()) {
+    if (signal.aborted) break
+    let bytes: Uint8Array | undefined
+    try {
+      bytes = await load()
+      signal.throwIfAborted()
+      const saved = await saveGeneratedImage(out, directory, bytes, accepted, {
+        signal,
+        sibling: outputs.length,
+        preview: options.preview && !outputs.length,
+        expectTransparent: options.expectTransparent,
+      })
+      if (saved.preview) preview = saved.preview
+      outputs.push({ out: saved.savedPath, versioned: saved.versioned })
+      messages.push(saved.message)
+    } catch (error) {
+      // A failure that is not the cancellation itself is kept even when cancellation arrived meanwhile: a failed
+      // cleanup names the path where a partial file may remain.
+      if (error !== signal.reason) {
+        // Preserve single-image diagnostics.
+        if (!signal.aborted && images.length === 1 && !report && !(error instanceof AggregateError)) {
+          if (!saveFailureNote && !bytes) throw error
+          const status = bytes ? "The image was not saved." : "Nothing was saved."
+          const detail = saveFailureNote ? ` ${status} ${saveFailureNote}` : "; nothing was saved."
+          throw new Error(`${reason(error)}${detail} Do not repeat the call unchanged.`)
+        }
+        messages.push(`Image ${index + 1}: ${reason(error)}`)
+      }
+    }
+  }
+  if (signal.aborted) {
+    // With nothing saved and no failure to report, the cancellation propagates unchanged.
+    if (!messages.length) signal.throwIfAborted()
+    messages.push(`Cancelled: ${reason(signal.reason)}`)
+  }
+  if (report) messages.push(report)
+  if (signal.aborted || outputs.length !== images.length) {
+    if (saveFailureNote) messages.push(saveFailureNote)
+    messages.push("Do not repeat the call unchanged.")
+    throw new ImageBatchError(messages.join("\n"), outputs)
+  }
+  return { outputs, message: messages.join(" "), preview }
 }
