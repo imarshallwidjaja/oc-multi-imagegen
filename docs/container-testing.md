@@ -1,6 +1,6 @@
 # Container testing with OpenCode 2.6.6
 
-Use this procedure from a source checkout to test the packed plugin with `codex` or `openai-api`. The [helper](../scripts/opencode-container.sh) pins the OpenCode image by digest. For routine checks, `bun test tests/unit/container.test.ts` uses fake Docker, OpenCode and HTTP responses.
+Use this procedure from a source checkout to test the packed plugin with `codex` or `openai-api`. It doesn't cover `nano-gpt`, `gemini-api` or `opencode`. The [helper](../scripts/opencode-container.sh) pins the OpenCode image by digest. For routine checks, `bun test tests/unit/container.test.ts` uses fake Docker, OpenCode and HTTP responses.
 
 The load checks need no sign-in or model. **Run the agent checks only with approval to spend account quota.** Each attempt needs a fresh sandbox and a separate sign-in. Run commands one at a time in the foreground. Stop on failure and follow [Cleanup](#cleanup), including after an interrupted sign-in.
 
@@ -61,7 +61,7 @@ Use a private terminal. Do not record or redirect the login session, copy or mou
 "$S" login v2 openai
 ```
 
-Follow the Codex device code (legacy) instructions in the terminal. Complete authorization yourself in a browser. Use this sign-in for the chat model on both providers and for Codex image calls.
+Follow the Codex device code (legacy) instructions in the terminal. Complete authorization yourself in a browser, before the container reaches the `OC_TIMEOUT` limit (default 300 seconds). Use this sign-in for the chat model on both providers and for Codex image calls.
 
 Only for `openai-api`, also run:
 
@@ -85,12 +85,14 @@ For a smoke check, prepare and sign in with `allow`, then run:
 "$S" cases v2 smoke
 ```
 
-Repeat in a fresh sandbox prepared with `tool-only` to check direct calls. Use **one** case set per sandbox. `cases` refuses earlier work or case logs and stops at the first nonzero container exit. It also stops with status 1 when case A or G exits 0 but leaves no nonempty regular `lighthouse.png` or `smoke-generate.png` in `v2/work`, because cases C and E edit those files. A symbolic link does not count.
+Repeat in a fresh sandbox prepared with `tool-only` to check direct calls.
+
+Use **one** case set per sandbox. `cases` refuses earlier work or case logs and stops at the first nonzero container exit. It also stops with status 1 when a case exits 0 without the file that a later case edits: `lighthouse.png` from case A, or `smoke-generate.png` from case G, in `v2/work`. The file must be regular and nonempty. A symbolic link does not count.
 
 | Command | Expected calls and files |
 | --- | --- |
 | `"$S" cases v2 smoke` | G: `imagegen` saves `smoke-generate.png`. E: `imageedit` uses that file and turns the red lantern blue in `smoke-edit.png`. Both requests use low quality and 1536x1024. |
-| `"$S" cases v2 full` | A: a wide lighthouse. B: a red lantern sticker with transparent margins. C: `imageedit` uses A to add a storm and light the lamp. D: `imagegen` creates the first screen and `imageedit` uses it to make a matching second screen. |
+| `"$S" cases v2 full` | A: a wide `lighthouse.png`. B: a red `lantern-sticker.png` with transparent margins. C: `imageedit` uses A to add a storm and light the lamp in `lighthouse-storm.png`. D: `imagegen` creates the first screen and `imageedit` uses it to make a matching second screen, saved as `plan-screen.png` and `shopping-screen.png`. |
 | `"$S" cases v2 formats` | `openai-api` only. Look for `imagegen_models` before generation. V: `lantern-logo.svg` with vector shapes. F: `lantern-loop.gif` with four 768x768 frames at 150 ms each. |
 
 ### Permission refusal

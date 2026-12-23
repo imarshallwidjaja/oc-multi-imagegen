@@ -23,12 +23,12 @@ Tool descriptions and schemas define each provider's arguments, formats, default
 - To compare all permitted providers, pass `{ all: true }` alone. Each live list needs separate permission. In Code Mode, filter `providers[].models` by `operations` (`generate` or `edit`). Keep the provider ID, `status` and `source` with each choice. Report skipped or failed catalogs when they affect the answer.
 - For the chosen provider, look up the exact model ID without a variant. For Codex pass only `provider`. Read `details` for the intended tool's required fields, optional controls, combinations and examples. Replace example prompts, paths and references with the authorized inputs.
 - Use the operator's chosen provider. If the provider is open, identify which meets the brief and say which you intend to use. Ask when the choice affects billing or upload authorization. A connection alone grants neither.
-- Pass the same `provider` to `imagegen_models`, `imagegen` and `imageedit`. For example, `imagegen_models({ provider: "opencode" })` checks the enabled image catalog with permission. Use a listed `providerID/modelID` as `model` and keep `provider: "opencode"`.
+- Pass the same `provider` to `imagegen_models`, `imagegen` and `imageedit`.
 - Never guess IDs or silently substitute models. If a requested model cannot meet a requirement, explain the conflict and ask.
 - A configured key does not establish access. A listing shows visibility; verify the operation and controls separately.
 - The OpenAI Images API can receive an unlisted ID. If `imagegen_models` alone returns 403 for missing `api.model.read`, an otherwise authorized request may use the named ID or documented default. OpenAI decides whether to accept it. This exception never overrides a permission denial.
-- NanoGPT: query the local `imagegen_models` catalogue with both `model` and `operation` (`generate` or `edit`). Check controls and limits for that operation even when both use the same ID.
-- `opencode`: use an enabled model `imagegen_models` lists; an edit model must show `edit: yes` in direct text, or have `operations` that includes `"edit"` in Code Mode, and a `#variant` must be listed.
+- NanoGPT: query the local `imagegen_models` catalog with both `model` and `operation` (`generate` or `edit`). Check controls and limits for that operation even when both use the same ID.
+- `opencode`: `imagegen_models({ provider: "opencode" })` checks the enabled image catalog with permission. Pass a listed `providerID/modelID` as `model` and keep `provider: "opencode"`. An edit model must show `edit: yes` in direct text, or have `operations` that includes `"edit"` in Code Mode. A `#variant` must be listed.
 - `codex`: OAuth is provisional until the permitted call verifies the sign-in method. The local lookup gives defaults and limits. Codex has no model catalog; a model or quality override is a request it may ignore.
 
 ## Medium and format
@@ -106,7 +106,7 @@ Use a control only where the tool lists it for the chosen model and operation. E
 1. Confirm the exact model, operation and output format support transparency. The OpenAI Images API needs PNG or WebP output; prefer PNG. The Gemini API needs PNG or an unset output format. Codex has no `output_format`. For SVG output, follow SVG backgrounds below.
 2. Set `background: "transparent"` on each compatible call, including corrections; prose does not set it. Ask for one subject with clear margin.
 3. If the model lacks that control, omit it even when the tool exposes the field. Prompt-only transparency is uncertain. If transparency is required, explain the limitation and ask before spending.
-4. An opaque PNG or WebP warning means the cut-out failed. Silence proves nothing: a patch of floor or shadow kept around the subject still counts as partly transparent. Read the measured alpha, and check pixels yourself when it says they were not measured; a WebP header flag is insufficient. Inspect each result on light and dark backgrounds, including after edits.
+4. An opaque PNG or WebP warning means the cut-out failed. Silence proves nothing: a patch of floor or shadow kept around the subject still counts as partly transparent. Read the measured PNG or WebP alpha, and check pixels yourself when the result says it was not measured or gives only a WebP header flag. Inspect each result on light and dark backgrounds, including after edits.
 5. Check for a clear background and unintended transparency inside the subject. Preserve the original. If needed and authorized, matte locally; otherwise report the problem without another paid call.
 
 ### SVG backgrounds

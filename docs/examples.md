@@ -2,20 +2,31 @@
 
 [README](../README.md) · [Getting started](getting-started.md) · [Tool reference](tool-reference.md)
 
-The README follows one original fox postmaster through three actual Codex calls: a new scene, a reference-guided weather edit and a transparent character cut-out. The short prompts in the README are examples of what to ask an agent. This page records the longer prompts and settings used to make the displayed images.
+This walkthrough follows one fox postmaster through three Codex calls: a new scene, a weather edit guided by a reference, and a transparent cut-out. Each step gives the full prompt, the other arguments and what came back, so you can reuse the approach for your own images.
 
-All three calls used Codex before it had a separate `imageedit` tool. The scene was an `imagegen` call. The two reference-guided calls passed `images` to that earlier `imagegen`, which sent them to the Codex edits endpoint. With the current tools, add `"provider": "codex"` to each example and use `imageedit` for the two edits. `model` and `quality` were omitted; no override is claimed to have improved the result. The output paths below are repository-relative equivalents of the temporary paths used during generation. Only those paths have been adapted.
+The README shows short requests you might give an agent. The prompts here are the longer ones used to make the images.
+
+The images were made with an earlier release. The arguments below are written for the current tools:
+
+- `provider` is added.
+- The two edits use `imageedit`. They originally ran through `imagegen`, before `imageedit` existed.
+- File paths point to the copies in this repository.
+
+The prompts, sizes and backgrounds are unchanged. `model` and `quality` were left out of all three calls.
 
 ## 1. Create the woodland post office
+
+The prompt sets the style and setting, then places the fox and describes its outfit in enough detail to reuse later. It also says what to leave out, such as text and borders.
 
 [Full-size PNG](images/forest-post-office.png)
 
 ![The original fox postmaster and tree-house post office in warm afternoon light.](images/forest-post-office.webp)
 
-Arguments other than `prompt`:
+Arguments for `imagegen`, besides `prompt`:
 
 ```json
 {
+  "provider": "codex",
   "out": "docs/images/forest-post-office.png",
   "size": "1672x941",
   "background": "opaque"
@@ -29,18 +40,21 @@ Create one exceptionally beautiful original illustration for an image-generation
 
 </details>
 
-The tool reported **1672x941 pixels**. The scene gives later calls a concrete character, outfit, setting and composition to follow.
+The tool reported **1672x941 pixels**. The scene gives the next calls a specific character, outfit, setting and composition to follow.
 
 ## 2. Edit the scene with a reference
+
+The prompt says what Image 1 is for and what must stay the same, and asks for one change: a rainy blue hour.
 
 [Full-size PNG](images/forest-post-office-rain.png)
 
 ![A reference-guided variation of the post office at rainy blue hour.](images/forest-post-office-rain.webp)
 
-Arguments other than `prompt`:
+Arguments for `imageedit`, besides `prompt`:
 
 ```json
 {
+  "provider": "codex",
   "out": "docs/images/forest-post-office-rain.png",
   "size": "1672x941",
   "images": ["docs/images/forest-post-office.png"],
@@ -55,18 +69,21 @@ Image 1 is the approved original illustration: it defines the post office, giant
 
 </details>
 
-The tool again reported **1672x941 pixels**. The fox, building, bridge and landscape remain recognisable, while the sky, rain, reflections and lighting change. This is a regenerated variation, not a pixel-preserving local edit.
+The tool again reported **1672x941 pixels**. The fox, building, bridge and landscape remain recognizable, while the sky, rain, reflections and lighting change. The edit regenerated the whole image, so it doesn't preserve the original pixels.
 
 ## 3. Make a transparent illustrated icon
+
+The prompt takes only the fox from Image 1, repeats the details that identify it, and asks for one complete figure with clear space around it. The `background` argument requests the transparency.
 
 [Full-size transparent PNG](images/fox-postmaster-icon.png)
 
 <img src="images/fox-postmaster-icon.png" width="360" alt="The fox postmaster extracted as a full-body transparent illustration, retaining its teal coat, satchel, bell and envelope.">
 
-Arguments other than `prompt`:
+Arguments for `imageedit`, besides `prompt`:
 
 ```json
 {
+  "provider": "codex",
   "out": "docs/images/fox-postmaster-icon.png",
   "size": "1254x1254",
   "images": ["docs/images/forest-post-office-rain.png"],
@@ -81,11 +98,11 @@ Image 1 is the approved original rainy woodland-post-office illustration. Use ON
 
 </details>
 
-The output is **1254x1254 pixels**. The background argument requests a cut-out, while the reference supplies the character design. This is a raster illustration suitable for an avatar, sticker or illustrated icon; it isn't an editable vector icon.
+The output is **1254x1254 pixels**. It is a raster illustration, suitable for an avatar, sticker or illustrated icon. For vector artwork, use a provider that returns [SVG](tool-reference.md#output-files).
 
 ## Transparency check
 
-The original PNG was decoded in a browser canvas and every pixel's alpha was inspected:
+The icon's original PNG was decoded in a browser canvas and every pixel's alpha was inspected:
 
 | Alpha | Pixels |
 | --- | --- |
@@ -93,10 +110,18 @@ The original PNG was decoded in a browser canvas and every pixel's alpha was ins
 | 1-254, partially transparent | 696,107 |
 | 255, fully opaque | 412 |
 
-The image was also viewed on warm-white and dark backgrounds. It has a real transparent background, not a painted checkerboard, and soft alpha across much of the subject. No matting, alpha correction or background removal was applied after generation.
+The background is transparent, and much of the fox is partially transparent. The image was also viewed on warm-white and dark backgrounds. No matting, alpha correction or background removal was applied after generation.
 
-The two landscape previews are WebP copies encoded at quality 90 for display. Their linked PNG originals and the transparent icon are the bytes returned by the tool, without resizing, cropping, recolouring or compositing. The generated PNGs are included so you can inspect or reuse the full-size results.
+Check your own cut-outs on light and dark backgrounds too. An image can show a painted checkerboard and still have no transparency.
+
+The two landscape images shown on this page are WebP copies encoded at quality 90. The linked full-size PNGs and the icon are the bytes returned by the tool, without resizing, cropping, recoloring or compositing.
 
 ## Try your own variation
 
-Use one of the generated images as a reference and name a specific change: another season, a different palette or a new expression. Keep your prompt clear about the role of each reference and inspect what changed. [The tool reference](tool-reference.md) covers reference limits, supported sizes and transparency behavior.
+Use one of these images as a reference and ask for one specific change, such as another season, a different palette or a new expression. In the prompt:
+
+- Say what each reference is for.
+- List what must stay the same.
+- Describe the change.
+
+Then compare the result with the reference. The [tool reference](tool-reference.md) covers reference limits, supported sizes and transparency behavior.
